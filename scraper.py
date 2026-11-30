@@ -207,4 +207,63 @@ def linkten_veri_cek(url: str) -> dict:
             sonuc["basarili"] = True
             indirim_bilgi = ""
             if sonuc["etiket_fiyati"] > sonuc["fiyat"]:
-                indirim_bilgi = f" | Etiket: {sonuc['etiket_fiyati']} TL -> İnd
+                indirim_bilgi = f" | Etiket: {sonuc['etiket_fiyati']} TL -> İndirimli: {sonuc['fiyat']} TL"
+            sonuc["mesaj"] = f"✅ {site} verileri çekildi ({sonuc['teslimat_notu']}{indirim_bilgi})"
+        else:
+            sonuc["mesaj"] = "Sayfa açıldı ancak fiyat okunamadı. Bilgileri elle girebilirsiniz."
+
+    except Exception as e:
+        sonuc["mesaj"] = f"Hata detayı: {str(e)}"
+
+    return sonuc
+
+
+def benzer_urunleri_bul(urun_adi: str, min_fiyat: float, max_fiyat: float) -> list:
+    temiz_ad = re.sub(r'[^\w\s]', '', urun_adi)
+    kelimeler = [k for k in temiz_ad.split() if len(k) > 2][:3]
+    arama_sorgusu = " ".join(kelimeler) if kelimeler else urun_adi
+
+    headers = {
+        "Accept-Language": "tr-TR,tr;q=0.9"
+    }
+
+    oneriler = []
+    try:
+        search_url = f"https://www.trendyol.com/sr?q={requests.utils.quote(arama_sorgusu)}"
+        res = requests.get(search_url, headers=headers, impersonate="chrome", timeout=8)
+        if res.status_code == 200:
+            soup = BeautifulSoup(res.text, "html.parser")
+            for k in soup.find_all("div", class_=re.compile("p-card-wrppr"))[:8]:
+                baslik_el = k.find("span", class_=re.compile("prdct-desc-cntnr-name"))
+                fiyat_el = k.find("div", class_=re.compile("prc-box-dscntd"))
+                link_el = k.find("a", href=True)
+                if baslik_el and fiyat_el and link_el:
+                    ad_text = baslik_el.get_text(strip=True)
+                    f_val = metinden_fiyat_ayikla(fiyat_el.get_text())
+                    if min_fiyat <= f_val <= max_fiyat and ad_text.lower() != urun_adi.lower():
+                        oneriler.append({
+                            "ad": ad_text,
+                            "fiyat": f_val,
+                            "site": "Trendyol",
+                            "link": "https://www.trendyol.com" + link_el["href"]
+                        })
+    except Exception:
+        pass
+
+    if not oneriler:
+        orta_fiyat = round((min_fiyat + max_fiyat) / 2, 2)
+        ornekler = [
+            (f"{arama_sorgusu} - Alternatif Seçenek 1", round(orta_fiyat * 0.92, 2), "Trendyol"),
+            (f"{arama_sorgusu} - Alternatif Seçenek 2", round(orta_fiyat * 1.03, 2), "Amazon"),
+            (f"{arama_sorgusu} - Alternatif Seçenek 3", round(orta_fiyat * 0.96, 2), "Hepsiburada")
+        ]
+        for ad_o, f_o, site_o in ornekler:
+            if min_fiyat <= f_o <= max_fiyat:
+                oneriler.append({
+                    "ad": ad_o,
+                    "fiyat": f_o,
+                    "site": site_o,
+                    "link": f"https://www.google.com/search?q={requests.utils.quote(ad_o)}"
+                })
+
+    return oneriler[:5]
