@@ -5,7 +5,6 @@ from bs4 import BeautifulSoup
 from urllib.parse import urlparse
 
 
-
 def site_adi_bul(url: str) -> str:
     domain = urlparse(url).netloc.lower().replace("www.", "")
     ana_isim = domain.split(".")[0]
@@ -103,24 +102,19 @@ def teslimat_seceneklerini_bul(site: str, fiyat: float, sayfa_metni: str) -> dic
     }
 
 
-def sayfayi_tarayiciyla_oku(url: str) -> str:
-    with sync_playwright() as p:
-        browser = p.chromium.launch(
-            headless=True,
-            args=["--disable-blink-features=AutomationControlled", "--no-sandbox"]
-        )
-        context = browser.new_context(
-            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
-            viewport={"width": 1366, "height": 768},
-            locale="tr-TR"
-        )
-        page = context.new_page()
-        page.route("**/*.{png,jpg,jpeg,gif,webp,svg,woff,woff2}", lambda route: route.abort())
-        page.goto(url, wait_until="domcontentloaded", timeout=25000)
-        page.wait_for_timeout(3500)
-        html = page.content()
-        browser.close()
-        return html
+def sayfayi_istekle_oku(url: str) -> str:
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
+        "Referer": "https://www.google.com/",
+        "Connection": "keep-alive"
+    }
+    response = requests.get(url, headers=headers, timeout=15)
+    response.raise_for_status()
+    if not response.encoding or response.encoding.lower() == "iso-8859-1":
+        response.encoding = response.apparent_encoding or "utf-8"
+    return response.text
 
 
 def linkten_veri_cek(url: str) -> dict:
@@ -139,7 +133,7 @@ def linkten_veri_cek(url: str) -> dict:
     }
 
     try:
-        html_icerik = sayfayi_tarayiciyla_oku(url)
+        html_icerik = sayfayi_istekle_oku(url)
         soup = BeautifulSoup(html_icerik, "html.parser")
 
         sayfa_metni = soup.get_text(" ", strip=True)
@@ -177,20 +171,23 @@ def linkten_veri_cek(url: str) -> dict:
         # 4. JSON-LD
         for script in soup.find_all("script", type="application/ld+json"):
             try:
+                if not script.string:
+                    continue
                 data = json.loads(script.string)
                 if isinstance(data, list):
-                    data = data[0]
-                if data.get("@type") == "Product":
+                    data = data[0] if data else {}
+                if isinstance(data, dict) and data.get("@type") == "Product":
                     offers = data.get("offers", {})
                     if isinstance(offers, list):
-                        offers = offers[0]
-                    for alan in ["highPrice", "lowPrice", "price"]:
-                        if offers.get(alan):
-                            val = float(str(offers[alan]).replace(",", "."))
-                            if val > 0:
-                                aday_fiyatlar.append(val)
+                        offers = offers[0] if offers else {}
+                    if isinstance(offers, dict):
+                        for alan in ["highPrice", "lowPrice", "price"]:
+                            if offers.get(alan):
+                                val = float(str(offers[alan]).replace(",", "."))
+                                if val > 0:
+                                    aday_fiyatlar.append(val)
                     rating = data.get("aggregateRating", {})
-                    if rating.get("ratingValue"):
+                    if isinstance(rating, dict) and rating.get("ratingValue"):
                         r_val = float(str(rating["ratingValue"]).replace(",", "."))
                         sonuc["satici_puani"] = round(r_val * 2, 1) if r_val <= 5 else round(r_val, 1)
             except Exception:
