@@ -3,6 +3,7 @@ import json
 import requests
 from bs4 import BeautifulSoup
 from urllib.parse import urlparse
+from playwright.sync_api import sync_playwright
 
 
 def site_adi_bul(url: str) -> str:
@@ -46,19 +47,16 @@ def teslimat_seceneklerini_bul(site: str, fiyat: float, sayfa_metni: str) -> dic
     adrese_kargo = 0.0
     kargo_bulundu = False
 
-    # 1. Sayfada "Mağazadan Teslim" seçeneği geçiyor mu?
     magaza_teslim_var = any(k in sayfa_metni for k in [
         "mağazadan teslim", "mağazaya teslim", "mağazadan al", "mağaza teslimatı"
     ])
 
-    # 2. Sayfada "500 TL ve üzeri kargo bedava" gibi bir baraj kuralı var mı öğren
     baraj_eslesme = re.search(
         r"(\d{2,4}(?:[.,]\d{2})?)\s*(?:tl|₺)\s*(?:ve\s*üzeri|üstü)[^.]{0,30}(?:kargo\s*bedava|ücretsiz\s*kargo|ücretsiz\s*teslimat)",
         sayfa_metni
     )
     ucretsiz_kargo_baraji = metinden_fiyat_ayikla(baraj_eslesme.group(1)) if baraj_eslesme else 0.0
 
-    # 3. Sayfada açıkça yazan kargo/teslimat ücretini oku (Örn: "Kargo Ücreti: 75,00 TL" veya "Teslimat: 49.90 TL")
     kargo_tutar_eslesme = re.search(
         r"(?:kargo\s*(?:ücreti|bedeli)?|standart\s*teslimat|adrese\s*teslim)[^0-9]{0,20}(\d{1,3}(?:[.,]\d{2})?)\s*(?:tl|₺)",
         sayfa_metni
@@ -69,7 +67,6 @@ def teslimat_seceneklerini_bul(site: str, fiyat: float, sayfa_metni: str) -> dic
             adrese_kargo = bulunan_tutar
             kargo_bulundu = True
 
-    # 4. Ürün fiyatı ücretsiz kargo barajını geçiyorsa veya sayfada doğrudan "Kargo Bedava" yazıyorsa 0 yap
     if ucretsiz_kargo_baraji > 0 and fiyat >= ucretsiz_kargo_baraji:
         adrese_kargo = 0.0
         kargo_bulundu = True
@@ -77,7 +74,6 @@ def teslimat_seceneklerini_bul(site: str, fiyat: float, sayfa_metni: str) -> dic
         adrese_kargo = 0.0
         kargo_bulundu = True
 
-    # Kullanıcıya gösterilecek net açıklama metnini oluştur
     if magaza_teslim_var:
         if kargo_bulundu and adrese_kargo > 0:
             teslimat_notu = f"Mağazadan Teslim: Ücretsiz | Adrese Teslim: +{adrese_kargo:.2f} TL"
@@ -102,19 +98,24 @@ def teslimat_seceneklerini_bul(site: str, fiyat: float, sayfa_metni: str) -> dic
     }
 
 
-def sayfayi_istekle_oku(url: str) -> str:
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-        "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
-        "Referer": "https://www.google.com/",
-        "Connection": "keep-alive"
-    }
-    response = requests.get(url, headers=headers, timeout=15)
-    response.raise_for_status()
-    if not response.encoding or response.encoding.lower() == "iso-8859-1":
-        response.encoding = response.apparent_encoding or "utf-8"
-    return response.text
+def sayfayi_tarayiciyla_oku(url: str) -> str:
+    with sync_playwright() as p:
+        browser = p.chromium.launch(
+            headless=True,
+            args=["--disable-blink-features=AutomationControlled", "--no-sandbox"]
+        )
+        context = browser.new_context(
+            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+            viewport={"width": 1366, "height": 768},
+            locale="tr-TR"
+        )
+        page = context.new_page()
+        page.route("**/*.{png,jpg,jpeg,gif,webp,svg,woff,woff2}", lambda route: route.abort())
+        page.goto(url, wait_until="domcontentloaded", timeout=25000)
+        page.wait_for_timeout(3500)
+        html = page.content()
+        browser.close()
+        return html
 
 
 def linkten_veri_cek(url: str) -> dict:
@@ -133,13 +134,12 @@ def linkten_veri_cek(url: str) -> dict:
     }
 
     try:
-        html_icerik = sayfayi_istekle_oku(url)
+        html_icerik = sayfayi_tarayiciyla_oku(url)
         soup = BeautifulSoup(html_icerik, "html.parser")
 
         sayfa_metni = soup.get_text(" ", strip=True)
         sayfa_metni_kucuk = sayfa_metni.lower()
 
-        # 1. Ürün Adı
         h1_tag = soup.find("h1")
         og_title = soup.find("meta", property="og:title")
         if h1_tag and len(h1_tag.get_text(strip=True)) > 4:
@@ -151,14 +151,12 @@ def linkten_veri_cek(url: str) -> dict:
 
         aday_fiyatlar = []
 
-        # 2. Üzeri çizili eski fiyatları (etiket fiyatı adayı olarak) kaydet sonra temizle
         for eski_el in soup.find_all(["del", "s", "strike"]):
             val = metinden_fiyat_ayikla(eski_el.get_text())
             if 15.0 <= val <= 200000.0:
                 aday_fiyatlar.append(val)
             eski_el.decompose()
 
-        # 3. Özel Kampanya / Kart / Sepet İndirimi
         kampanya_eslesmeleri = re.findall(
             r"(?:özel fiyat|sepette|kart ile|indirimli fiyat|kampanya fiyatı)[^0-9]{0,35}(\d{1,3}(?:\.\d{3})*(?:,\d{2})?)\s*(?:tl|₺)",
             sayfa_metni_kucuk
@@ -168,32 +166,27 @@ def linkten_veri_cek(url: str) -> dict:
             if 10.0 <= val <= 200000.0:
                 aday_fiyatlar.append(val)
 
-        # 4. JSON-LD
         for script in soup.find_all("script", type="application/ld+json"):
             try:
-                if not script.string:
-                    continue
                 data = json.loads(script.string)
                 if isinstance(data, list):
-                    data = data[0] if data else {}
-                if isinstance(data, dict) and data.get("@type") == "Product":
+                    data = data[0]
+                if data.get("@type") == "Product":
                     offers = data.get("offers", {})
                     if isinstance(offers, list):
-                        offers = offers[0] if offers else {}
-                    if isinstance(offers, dict):
-                        for alan in ["highPrice", "lowPrice", "price"]:
-                            if offers.get(alan):
-                                val = float(str(offers[alan]).replace(",", "."))
-                                if val > 0:
-                                    aday_fiyatlar.append(val)
+                        offers = offers[0]
+                    for alan in ["highPrice", "lowPrice", "price"]:
+                        if offers.get(alan):
+                            val = float(str(offers[alan]).replace(",", "."))
+                            if val > 0:
+                                aday_fiyatlar.append(val)
                     rating = data.get("aggregateRating", {})
-                    if isinstance(rating, dict) and rating.get("ratingValue"):
+                    if rating.get("ratingValue"):
                         r_val = float(str(rating["ratingValue"]).replace(",", "."))
                         sonuc["satici_puani"] = round(r_val * 2, 1) if r_val <= 5 else round(r_val, 1)
             except Exception:
                 continue
 
-        # 5. Ekrandaki diğer fiyat etiketleri
         for el in soup.find_all(["span", "div", "p", "strong", "b"]):
             txt = el.get_text(" ", strip=True)
             if len(txt) > 35 or any(yasak in txt.lower() for yasak in ["kargo", "taksit", "puan", "kupon", "x "]):
@@ -212,7 +205,6 @@ def linkten_veri_cek(url: str) -> dict:
             sonuc["fiyat"] = indirimli_fiyat
             sonuc["etiket_fiyati"] = etiket_fiyat
 
-        # 6. Teslimat seçenekleri (Mağazadan ücretsiz vs. Adrese kargo)
         teslimat = teslimat_seceneklerini_bul(site, sonuc["fiyat"], sayfa_metni_kucuk)
         sonuc["kargo"] = teslimat["adrese_kargo"]
         sonuc["magaza_teslim_var"] = teslimat["magaza_teslim_var"]
