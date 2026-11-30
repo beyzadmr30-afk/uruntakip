@@ -1,6 +1,6 @@
 import re
 import json
-import requests
+from curl_cffi import requests
 from bs4 import BeautifulSoup
 from urllib.parse import urlparse
 from playwright.sync_api import sync_playwright
