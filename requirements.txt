@@ -4,3 +4,4 @@ pydantic
 apscheduler
 requests
 beautifulsoup4
+curl_cffi
