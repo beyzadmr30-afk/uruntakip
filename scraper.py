@@ -3,7 +3,6 @@ import json
 from curl_cffi import requests
 from bs4 import BeautifulSoup
 from urllib.parse import urlparse
-from playwright.sync_api import sync_playwright
 
 
 def site_adi_bul(url: str) -> str:
@@ -98,24 +97,15 @@ def teslimat_seceneklerini_bul(site: str, fiyat: float, sayfa_metni: str) -> dic
     }
 
 
-def sayfayi_tarayiciyla_oku(url: str) -> str:
-    with sync_playwright() as p:
-        browser = p.chromium.launch(
-            headless=True,
-            args=["--disable-blink-features=AutomationControlled", "--no-sandbox"]
-        )
-        context = browser.new_context(
-            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
-            viewport={"width": 1366, "height": 768},
-            locale="tr-TR"
-        )
-        page = context.new_page()
-        page.route("**/*.{png,jpg,jpeg,gif,webp,svg,woff,woff2}", lambda route: route.abort())
-        page.goto(url, wait_until="domcontentloaded", timeout=25000)
-        page.wait_for_timeout(3500)
-        html = page.content()
-        browser.close()
-        return html
+def sayfayi_istekle_oku(url: str) -> str:
+    headers = {
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
+        "Referer": "https://www.google.com/"
+    }
+    response = requests.get(url, headers=headers, impersonate="chrome", timeout=15)
+    response.raise_for_status()
+    return response.text
 
 
 def linkten_veri_cek(url: str) -> dict:
@@ -134,7 +124,7 @@ def linkten_veri_cek(url: str) -> dict:
     }
 
     try:
-        html_icerik = sayfayi_tarayiciyla_oku(url)
+        html_icerik = sayfayi_istekle_oku(url)
         soup = BeautifulSoup(html_icerik, "html.parser")
 
         sayfa_metni = soup.get_text(" ", strip=True)
@@ -168,20 +158,23 @@ def linkten_veri_cek(url: str) -> dict:
 
         for script in soup.find_all("script", type="application/ld+json"):
             try:
+                if not script.string:
+                    continue
                 data = json.loads(script.string)
                 if isinstance(data, list):
-                    data = data[0]
-                if data.get("@type") == "Product":
+                    data = data[0] if data else {}
+                if isinstance(data, dict) and data.get("@type") == "Product":
                     offers = data.get("offers", {})
                     if isinstance(offers, list):
-                        offers = offers[0]
-                    for alan in ["highPrice", "lowPrice", "price"]:
-                        if offers.get(alan):
-                            val = float(str(offers[alan]).replace(",", "."))
-                            if val > 0:
-                                aday_fiyatlar.append(val)
+                        offers = offers[0] if offers else {}
+                    if isinstance(offers, dict):
+                        for alan in ["highPrice", "lowPrice", "price"]:
+                            if offers.get(alan):
+                                val = float(str(offers[alan]).replace(",", "."))
+                                if val > 0:
+                                    aday_fiyatlar.append(val)
                     rating = data.get("aggregateRating", {})
-                    if rating.get("ratingValue"):
+                    if isinstance(rating, dict) and rating.get("ratingValue"):
                         r_val = float(str(rating["ratingValue"]).replace(",", "."))
                         sonuc["satici_puani"] = round(r_val * 2, 1) if r_val <= 5 else round(r_val, 1)
             except Exception:
@@ -214,64 +207,4 @@ def linkten_veri_cek(url: str) -> dict:
             sonuc["basarili"] = True
             indirim_bilgi = ""
             if sonuc["etiket_fiyati"] > sonuc["fiyat"]:
-                indirim_bilgi = f" | Etiket: {sonuc['etiket_fiyati']} TL -> İndirimli: {sonuc['fiyat']} TL"
-            sonuc["mesaj"] = f"✅ {site} verileri çekildi ({sonuc['teslimat_notu']}{indirim_bilgi})"
-        else:
-            sonuc["mesaj"] = "Sayfa açıldı ancak fiyat okunamadı. Bilgileri elle girebilirsiniz."
-
-    except Exception as e:
-        sonuc["mesaj"] = f"Hata detayı: {str(e)}"
-
-    return sonuc
-
-
-def benzer_urunleri_bul(urun_adi: str, min_fiyat: float, max_fiyat: float) -> list:
-    temiz_ad = re.sub(r'[^\w\s]', '', urun_adi)
-    kelimeler = [k for k in temiz_ad.split() if len(k) > 2][:3]
-    arama_sorgusu = " ".join(kelimeler) if kelimeler else urun_adi
-
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
-        "Accept-Language": "tr-TR,tr;q=0.9"
-    }
-
-    oneriler = []
-    try:
-        search_url = f"https://www.trendyol.com/sr?q={requests.utils.quote(arama_sorgusu)}"
-        res = requests.get(search_url, headers=headers, timeout=8)
-        if res.status_code == 200:
-            soup = BeautifulSoup(res.text, "html.parser")
-            for k in soup.find_all("div", class_=re.compile("p-card-wrppr"))[:8]:
-                baslik_el = k.find("span", class_=re.compile("prdct-desc-cntnr-name"))
-                fiyat_el = k.find("div", class_=re.compile("prc-box-dscntd"))
-                link_el = k.find("a", href=True)
-                if baslik_el and fiyat_el and link_el:
-                    ad_text = baslik_el.get_text(strip=True)
-                    f_val = metinden_fiyat_ayikla(fiyat_el.get_text())
-                    if min_fiyat <= f_val <= max_fiyat and ad_text.lower() != urun_adi.lower():
-                        oneriler.append({
-                            "ad": ad_text,
-                            "fiyat": f_val,
-                            "site": "Trendyol",
-                            "link": "https://www.trendyol.com" + link_el["href"]
-                        })
-    except Exception:
-        pass
-
-    if not oneriler:
-        orta_fiyat = round((min_fiyat + max_fiyat) / 2, 2)
-        ornekler = [
-            (f"{arama_sorgusu} - Alternatif Seçenek 1", round(orta_fiyat * 0.92, 2), "Trendyol"),
-            (f"{arama_sorgusu} - Alternatif Seçenek 2", round(orta_fiyat * 1.03, 2), "Amazon"),
-            (f"{arama_sorgusu} - Alternatif Seçenek 3", round(orta_fiyat * 0.96, 2), "Hepsiburada")
-        ]
-        for ad_o, f_o, site_o in ornekler:
-            if min_fiyat <= f_o <= max_fiyat:
-                oneriler.append({
-                    "ad": ad_o,
-                    "fiyat": f_o,
-                    "site": site_o,
-                    "link": f"https://www.google.com/search?q={requests.utils.quote(ad_o)}"
-                })
-
-    return oneriler[:5]
+                indirim_bilgi = f" | Etiket: {sonuc['etiket_fiyati']} TL -> İnd
