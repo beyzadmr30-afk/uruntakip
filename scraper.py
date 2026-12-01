@@ -4,11 +4,30 @@ import json
 import time
 from curl_cffi import requests
 from bs4 import BeautifulSoup
-from urllib.parse import urlparse, quote_plus
+from urllib.parse import urlparse, quote_plus, parse_qs, urlencode, urlunparse
 
 SCRAPER_API_KEY = os.getenv("SCRAPER_API_KEY", "").strip()
 ONBELLEK = {}
 ONBELLEK_SURESI = 1800  # 30 dakika
+
+
+def url_temizle(url: str) -> str:
+    temiz = url.strip()
+    try:
+        parsed = urlparse(temiz)
+        if not parsed.scheme:
+            parsed = urlparse("https://" + temiz)
+        # Gereksiz reklam/izleme parametrelerini temizle, ürün kimliği parametrelerini koru
+        yasakli_paramlar = {
+            "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content",
+            "boutiqueid", "adjust_t", "adjust_tracker", "adjust_campaign", "gclid", "fbclid", "ref"
+        }
+        sorgu = parse_qs(parsed.query, keep_blank_values=False)
+        temiz_sorgu = {k: v for k, v in sorgu.items() if k.lower() not in yasakli_paramlar}
+        yeni_query = urlencode(temiz_sorgu, doseq=True)
+        return urlunparse((parsed.scheme, parsed.netloc, parsed.path, "", yeni_query, ""))
+    except Exception:
+        return temiz
 
 
 def site_adi_bul(url: str) -> str:
@@ -32,31 +51,101 @@ def site_adi_bul(url: str) -> str:
         "vatanbilgisayar": "Vatan Bilgisayar",
         "bkmkitap": "Bkmkitap",
         "kitapyurdu": "Kitapyurdu",
-        "dr": "D&R"
+        "dr": "D&R",
+        "lcwaikiki": "LC Waikiki",
+        "defacto": "DeFacto",
+        "koton": "Koton",
+        "mavi": "Mavi",
+        "ikea": "IKEA",
+        "ciceksepeti": "Çiçeksepeti",
+        "pttavm": "PttAVM"
     }
     return ozel_isimler.get(ana_isim, ana_isim.capitalize())
 
 
-def metinden_fiyat_ayikla(metin: str) -> float:
+def metinden_fiyat_ayikla(metin) -> float:
+    if isinstance(metin, (int, float)):
+        val = float(metin)
+        return round(val, 2) if 1.0 <= val <= 500000.0 else 0.0
+
     temiz = re.sub(r"[^\d,.]", "", str(metin)).strip()
     if not temiz:
         return 0.0
+
+    # Hem nokta hem virgül varsa (örn: 1.250,90 veya 1,250.90)
     if "," in temiz and "." in temiz:
-        temiz = temiz.replace(".", "").replace(",", ".")
+        if temiz.rfind(",") > temiz.rfind("."):
+            temiz = temiz.replace(".", "").replace(",", ".")
+        else:
+            temiz = temiz.replace(",", "")
     elif "," in temiz:
-        temiz = temiz.replace(",", ".")
+        parcalar = temiz.split(",")
+        if len(parcalar[-1]) == 2:
+            temiz = temiz.replace(",", ".")
+        else:
+            temiz = temiz.replace(",", "")
+    elif "." in temiz:
+        parcalar = temiz.split(".")
+        # 1.250 gibi binlik ayracı ise noktayı kaldır (1250), 12.50 ise ondalık bırak
+        if len(parcalar[-1]) == 3 and len(parcalar[0]) >= 1:
+            temiz = temiz.replace(".", "")
+
     try:
-        return float(temiz)
+        val = round(float(temiz), 2)
+        return val if 1.0 <= val <= 500000.0 else 0.0
     except ValueError:
         return 0.0
 
 
-def teslimat_seceneklerini_bul(site: str, fiyat: float, sayfa_metni: str) -> dict:
+def json_icinden_fiyatlari_topla(obj, normal_listesi: list, indirimli_listesi: list, derinlik: int = 0):
+    if derinlik > 8 or obj is None:
+        return
+
+    if isinstance(obj, list):
+        for item in obj[:25]:
+            json_icinden_fiyatlari_topla(item, normal_listesi, indirimli_listesi, derinlik + 1)
+        return
+
+    if not isinstance(obj, dict):
+        return
+
+    normal_anahtarlar = {
+        "originalprice", "marketprice", "listprice", "oldprice", "strikethroughprice",
+        "wasprice", "regularprice", "highprice", "baseprice", "beforeprice"
+    }
+    indirimli_anahtarlar = {
+        "discountedprice", "sellingprice", "saleprice", "finalprice", "currentprice",
+        "campaignprice", "basketprice", "lowprice", "offerprice", "price", "amount"
+    }
+
+    for k, v in obj.items():
+        k_kucuk = str(k).lower()
+        if isinstance(v, dict) and "value" in v:
+            val = metinden_fiyat_ayikla(v.get("value"))
+            if val > 0:
+                if k_kucuk in normal_anahtarlar:
+                    normal_listesi.append(val)
+                elif k_kucuk in indirimli_anahtarlar:
+                    indirimli_listesi.append(val)
+        elif isinstance(v, (int, float, str)):
+            if k_kucuk in normal_anahtarlar:
+                val = metinden_fiyat_ayikla(v)
+                if val > 0:
+                    normal_listesi.append(val)
+            elif k_kucuk in indirimli_anahtarlar:
+                val = metinden_fiyat_ayikla(v)
+                if val > 0:
+                    indirimli_listesi.append(val)
+        elif isinstance(v, (dict, list)):
+            json_icinden_fiyatlari_topla(v, normal_listesi, indirimli_listesi, derinlik + 1)
+
+
+def teslimat_seceneklerini_bul(fiyat: float, sayfa_metni: str) -> dict:
     adrese_kargo = 0.0
     kargo_bulundu = False
 
     magaza_teslim_var = any(k in sayfa_metni for k in [
-        "mağazadan teslim", "mağazaya teslim", "mağazadan al", "mağaza teslimatı"
+        "mağazadan teslim", "mağazaya teslim", "mağazadan al", "mağaza teslimatı", "click & collect"
     ])
 
     baraj_eslesme = re.search(
@@ -78,7 +167,7 @@ def teslimat_seceneklerini_bul(site: str, fiyat: float, sayfa_metni: str) -> dic
     if ucretsiz_kargo_baraji > 0 and fiyat >= ucretsiz_kargo_baraji:
         adrese_kargo = 0.0
         kargo_bulundu = True
-    elif not baraj_eslesme and any(k in sayfa_metni for k in ["kargo bedava", "ücretsiz kargo", "bedava kargo"]):
+    elif not baraj_eslesme and any(k in sayfa_metni for k in ["kargo bedava", "ücretsiz kargo", "bedava kargo", "ücretsiz teslimat"]):
         adrese_kargo = 0.0
         kargo_bulundu = True
 
@@ -108,8 +197,11 @@ def teslimat_seceneklerini_bul(site: str, fiyat: float, sayfa_metni: str) -> dic
 
 def sayfayi_istekle_oku(url: str) -> str:
     if SCRAPER_API_KEY:
-        api_url = f"http://api.scraperapi.com?api_key={SCRAPER_API_KEY}&url={quote_plus(url)}&country_code=tr"
-        response = requests.get(api_url, timeout=25)
+        api_url = (
+            f"http://api.scraperapi.com?api_key={SCRAPER_API_KEY}"
+            f"&url={quote_plus(url)}&country_code=tr&render=true"
+        )
+        response = requests.get(api_url, timeout=35)
         response.raise_for_status()
         return response.text
 
@@ -124,7 +216,7 @@ def sayfayi_istekle_oku(url: str) -> str:
 
 
 def linkten_veri_cek(url: str) -> dict:
-    temiz_url = url.strip()
+    temiz_url = url_temizle(url)
     simdi = time.time()
 
     if temiz_url in ONBELLEK:
@@ -153,84 +245,157 @@ def linkten_veri_cek(url: str) -> dict:
         sayfa_metni = soup.get_text(" ", strip=True)
         sayfa_metni_kucuk = sayfa_metni.lower()
 
+        # 1. Ürün Adı Ayıklama (h1 -> og:title -> title)
         h1_tag = soup.find("h1")
         og_title = soup.find("meta", property="og:title")
         if h1_tag and len(h1_tag.get_text(" ", strip=True)) > 3:
             sonuc["ad"] = re.sub(r"\s+", " ", h1_tag.get_text(" ", strip=True)).strip()
         elif og_title and og_title.get("content"):
-            sonuc["ad"] = og_title["content"].split("|")[0].split("-")[0].strip()
+            sonuc["ad"] = og_title["content"].split("|")[0].split(" - ")[0].strip()
         elif soup.title and soup.title.string:
-            sonuc["ad"] = soup.title.string.split("|")[0].strip()
+            sonuc["ad"] = soup.title.string.split("|")[0].split(" - ")[0].strip()
 
-        json_ld_fiyatlar = []
+        normal_fiyatlar = []
+        indirimli_fiyatlar = []
+
+        # 2. Katman: Tüm JSON-LD (schema.org) Blokları
         for script in soup.find_all("script", type="application/ld+json"):
             try:
                 if not script.string:
                     continue
                 data = json.loads(script.string)
-                if isinstance(data, list):
-                    data = data[0] if data else {}
-                if isinstance(data, dict) and data.get("@type") == "Product":
-                    if not sonuc["ad"] and data.get("name"):
-                        sonuc["ad"] = str(data["name"]).strip()
-                    offers = data.get("offers", {})
-                    if isinstance(offers, list):
-                        offers = offers[0] if offers else {}
-                    if isinstance(offers, dict):
-                        for alan in ["price", "lowPrice", "highPrice"]:
-                            if offers.get(alan) is not None:
-                                val = metinden_fiyat_ayikla(str(offers[alan]))
+                if isinstance(data, dict) and "@graph" in data:
+                    data = data["@graph"]
+                if not isinstance(data, list):
+                    data = [data]
+
+                for item in data:
+                    if not isinstance(item, dict):
+                        continue
+                    tip = str(item.get("@type", ""))
+                    if "Product" in tip:
+                        if not sonuc["ad"] and item.get("name"):
+                            sonuc["ad"] = str(item["name"]).strip()
+                        offers = item.get("offers", {})
+                        if isinstance(offers, list):
+                            offers = offers[0] if offers else {}
+                        if isinstance(offers, dict):
+                            for alan in ["price", "lowPrice"]:
+                                val = metinden_fiyat_ayikla(offers.get(alan))
                                 if val > 0:
-                                    json_ld_fiyatlar.append(val)
-                    rating = data.get("aggregateRating", {})
-                    if isinstance(rating, dict) and rating.get("ratingValue"):
-                        r_val = metinden_fiyat_ayikla(str(rating["ratingValue"]))
-                        if r_val > 0:
-                            sonuc["satici_puani"] = round(r_val * 2, 1) if r_val <= 5 else round(r_val, 1)
+                                    indirimli_fiyatlar.append(val)
+                            high_val = metinden_fiyat_ayikla(offers.get("highPrice"))
+                            if high_val > 0:
+                                normal_fiyatlar.append(high_val)
+                            price_spec = offers.get("priceSpecification", [])
+                            if isinstance(price_spec, dict):
+                                price_spec = [price_spec]
+                            for spec in price_spec:
+                                if isinstance(spec, dict):
+                                    s_val = metinden_fiyat_ayikla(spec.get("price"))
+                                    if s_val > 0:
+                                        if "ListPrice" in str(spec.get("priceType", "")):
+                                            normal_fiyatlar.append(s_val)
+                                        else:
+                                            indirimli_fiyatlar.append(s_val)
+                        rating = item.get("aggregateRating", {})
+                        if isinstance(rating, dict) and rating.get("ratingValue"):
+                            r_val = metinden_fiyat_ayikla(rating.get("ratingValue"))
+                            if r_val > 0:
+                                sonuc["satici_puani"] = round(r_val * 2, 1) if r_val <= 5 else round(r_val, 1)
             except Exception:
                 continue
 
-        eski_fiyatlar = []
+        # 3. Katman: Gömülü Uygulama State & Script JSON Verileri (Tüm Siteler)
+        for script in soup.find_all("script"):
+            icerik = script.string or ""
+            if not icerik or len(icerik) < 20:
+                continue
+            if script.get("id") == "__NEXT_DATA__":
+                try:
+                    next_json = json.loads(icerik)
+                    json_icinden_fiyatlari_topla(next_json, normal_fiyatlar, indirimli_fiyatlar)
+                except Exception:
+                    pass
+            elif any(k in icerik.lower() for k in ["discountedprice", "sellingprice", "originalprice", "marketprice", "listprice", "saleprice"]):
+                for m in re.finditer(
+                    r'"(originalPrice|marketPrice|listPrice|oldPrice|regularPrice|discountedPrice|sellingPrice|salePrice|campaignPrice|finalPrice|currentPrice|price)"\s*:\s*(?:\{\s*"value"\s*:\s*)?"?(\d+(?:[.,]\d{1,2})?)"?',
+                    icerik,
+                    re.IGNORECASE
+                ):
+                    anahtar = m.group(1).lower()
+                    val = metinden_fiyat_ayikla(m.group(2))
+                    if 5.0 <= val <= 500000.0:
+                        if anahtar in {"originalprice", "marketprice", "listprice", "oldprice", "regularprice"}:
+                            normal_fiyatlar.append(val)
+                        else:
+                            indirimli_fiyatlar.append(val)
+
+        # 4. Katman: Meta Fiyat Etiketleri
+        for meta_prop in ["product:price:amount", "og:price:amount"]:
+            m_tag = soup.find("meta", property=meta_prop) or soup.find("meta", attrs={"name": meta_prop})
+            if m_tag and m_tag.get("content"):
+                val = metinden_fiyat_ayikla(m_tag["content"])
+                if val > 0:
+                    indirimli_fiyatlar.append(val)
+
+        # 5. Katman: Görsel DOM (Üstü Çizili Normal Fiyatlar ve Güncel Fiyat Etiketleri)
         for eski_el in soup.find_all(["del", "s", "strike"]):
             val = metinden_fiyat_ayikla(eski_el.get_text())
-            if 10.0 <= val <= 300000.0:
-                eski_fiyatlar.append(val)
+            if 5.0 <= val <= 500000.0:
+                normal_fiyatlar.append(val)
             eski_el.decompose()
 
-        aday_fiyatlar = []
-        for el in soup.find_all(["span", "div", "p", "strong", "b"]):
-            txt = el.get_text(" ", strip=True)
-            if len(txt) > 25 or any(yasak in txt.lower() for yasak in ["kargo", "taksit", "puan", "kupon", "adet", "indirim"]):
-                continue
-            if re.search(r"^\s*\d{1,3}(?:\.\d{3})*(?:,\d{2})?\s*(?:tl|₺)\s*$", txt.lower()):
-                val = metinden_fiyat_ayikla(txt)
-                if 10.0 <= val <= 300000.0:
-                    aday_fiyatlar.append(val)
+        for eski_cls_el in soup.find_all(class_=re.compile(r"(old-price|prc-org|a-text-price|list-price|original-price|market-price|before-price)", re.I)):
+            val = metinden_fiyat_ayikla(eski_cls_el.get_text())
+            if 5.0 <= val <= 500000.0:
+                normal_fiyatlar.append(val)
+            eski_cls_el.decompose()
 
-        if json_ld_fiyatlar:
-            guncel = min(json_ld_fiyatlar)
-            etiket = max(json_ld_fiyatlar + eski_fiyatlar) if (json_ld_fiyatlar + eski_fiyatlar) else guncel
-            sonuc["fiyat"] = guncel
-            sonuc["etiket_fiyati"] = etiket if etiket > guncel else 0.0
-        elif aday_fiyatlar:
-            en_yuksek = max(aday_fiyatlar + eski_fiyatlar) if eski_fiyatlar else max(aday_fiyatlar)
-            mantikli = [f for f in aday_fiyatlar if f >= en_yuksek * 0.2]
-            guncel = min(mantikli) if mantikli else min(aday_fiyatlar)
-            sonuc["fiyat"] = guncel
-            sonuc["etiket_fiyati"] = en_yuksek if en_yuksek > guncel else 0.0
+        for ind_cls_el in soup.find_all(class_=re.compile(r"(campaign-price-content|prc-dsc|prc-slg|sale-price|discount-price|final-price|current-price|new-price|a-price-whole)", re.I)):
+            val = metinden_fiyat_ayikla(ind_cls_el.get_text())
+            if 5.0 <= val <= 500000.0:
+                indirimli_fiyatlar.append(val)
 
-        teslimat = teslimat_seceneklerini_bul(site, sonuc["fiyat"], sayfa_metni_kucuk)
+        if not indirimli_fiyatlar:
+            for el in soup.find_all(["span", "div", "p", "strong", "b"]):
+                txt = el.get_text(" ", strip=True)
+                if len(txt) > 25 or any(yasak in txt.lower() for yasak in ["kargo", "taksit", "puan", "kupon", "adet", "kazanç"]):
+                    continue
+                if re.search(r"^\s*\d{1,3}(?:\.\d{3})*(?:,\d{2})?\s*(?:tl|₺)\s*$", txt.lower()):
+                    val = metinden_fiyat_ayikla(txt)
+                    if 5.0 <= val <= 500000.0:
+                        indirimli_fiyatlar.append(val)
+
+        # Nihai Normal ve İndirimli Fiyat Eşleştirmesi
+        if indirimli_fiyatlar:
+            en_yuksek_aday = max(indirimli_fiyatlar + normal_fiyatlar) if normal_fiyatlar else max(indirimli_fiyatlar)
+            # Taksit/aksesuar gibi aşırı küçük değerleri ele (en yüksek değerin %15'inden küçükse alma)
+            gecerli_indirimliler = [f for f in indirimli_fiyatlar if f >= en_yuksek_aday * 0.15]
+            guncel_fiyat = min(gecerli_indirimliler) if gecerli_indirimliler else min(indirimli_fiyatlar)
+
+            gecerli_normaller = [f for f in normal_fiyatlar if f > guncel_fiyat and f <= guncel_fiyat * 5]
+            etiket_fiyati = max(gecerli_normaller) if gecerli_normaller else 0.0
+
+            sonuc["fiyat"] = guncel_fiyat
+            sonuc["etiket_fiyati"] = etiket_fiyati
+
+        teslimat = teslimat_seceneklerini_bul(sonuc["fiyat"], sayfa_metni_kucuk)
         sonuc["kargo"] = teslimat["adrese_kargo"]
         sonuc["magaza_teslim_var"] = teslimat["magaza_teslim_var"]
         sonuc["teslimat_notu"] = teslimat["teslimat_notu"]
 
-        if sonuc["ad"] or sonuc["fiyat"] > 0:
+        if sonuc["fiyat"] > 0:
             sonuc["basarili"] = True
-            indirim_bilgi = ""
             if sonuc["etiket_fiyati"] > sonuc["fiyat"]:
-                indirim_bilgi = f" | Etiket: {sonuc['etiket_fiyati']} TL -> İndirimli: {sonuc['fiyat']} TL"
-            sonuc["mesaj"] = f"✅ {site} verileri çekildi ({sonuc['teslimat_notu']}{indirim_bilgi})"
+                indirim_orani = round(((sonuc["etiket_fiyati"] - sonuc["fiyat"]) / sonuc["etiket_fiyati"]) * 100)
+                fiyat_ozeti = f"Normal: {sonuc['etiket_fiyati']:.2f} TL -> İndirimli: {sonuc['fiyat']:.2f} TL (%{indirim_orani} İndirim)"
+            else:
+                fiyat_ozeti = f"Fiyat: {sonuc['fiyat']:.2f} TL"
+            sonuc["mesaj"] = f"✅ {site} verileri çekildi | {fiyat_ozeti} | {sonuc['teslimat_notu']}"
             ONBELLEK[temiz_url] = (simdi, sonuc)
+        elif sonuc["ad"]:
+            sonuc["mesaj"] = "⚠️ Ürün adı çekildi ancak fiyat okunamadı; güncel fiyatı yazıp ekleyebilirsin."
         else:
             sonuc["mesaj"] = "Sayfa açıldı ancak fiyat okunamadı. Bilgileri elle girebilirsiniz."
 
