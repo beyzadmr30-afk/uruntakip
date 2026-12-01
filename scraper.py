@@ -17,7 +17,6 @@ def url_temizle(url: str) -> str:
         parsed = urlparse(temiz)
         if not parsed.scheme:
             parsed = urlparse("https://" + temiz)
-        # Gereksiz reklam/izleme parametrelerini temizle, ürün kimliği parametrelerini koru
         yasakli_paramlar = {
             "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content",
             "boutiqueid", "adjust_t", "adjust_tracker", "adjust_campaign", "gclid", "fbclid", "ref"
@@ -72,7 +71,6 @@ def metinden_fiyat_ayikla(metin) -> float:
     if not temiz:
         return 0.0
 
-    # Hem nokta hem virgül varsa (örn: 1.250,90 veya 1,250.90)
     if "," in temiz and "." in temiz:
         if temiz.rfind(",") > temiz.rfind("."):
             temiz = temiz.replace(".", "").replace(",", ".")
@@ -86,7 +84,6 @@ def metinden_fiyat_ayikla(metin) -> float:
             temiz = temiz.replace(",", "")
     elif "." in temiz:
         parcalar = temiz.split(".")
-        # 1.250 gibi binlik ayracı ise noktayı kaldır (1250), 12.50 ise ondalık bırak
         if len(parcalar[-1]) == 3 and len(parcalar[0]) >= 1:
             temiz = temiz.replace(".", "")
 
@@ -111,11 +108,12 @@ def json_icinden_fiyatlari_topla(obj, normal_listesi: list, indirimli_listesi: l
 
     normal_anahtarlar = {
         "originalprice", "marketprice", "listprice", "oldprice", "strikethroughprice",
-        "wasprice", "regularprice", "highprice", "baseprice", "beforeprice"
+        "wasprice", "regularprice", "highprice", "baseprice", "beforeprice", "retailprice"
     }
     indirimli_anahtarlar = {
         "discountedprice", "sellingprice", "saleprice", "finalprice", "currentprice",
-        "campaignprice", "basketprice", "lowprice", "offerprice", "price", "amount"
+        "campaignprice", "basketprice", "lowprice", "offerprice", "cardprice",
+        "loyaltyprice", "memberprice", "specialprice", "price", "amount"
     }
 
     for k, v in obj.items():
@@ -197,7 +195,6 @@ def teslimat_seceneklerini_bul(fiyat: float, sayfa_metni: str) -> dict:
 
 def sayfayi_istekle_oku(url: str) -> str:
     if SCRAPER_API_KEY:
-        # 1. Deneme: Türkiye IP'si, 70 sn zaman aşımı (kredi dostu)
         standart_api = (
             f"https://api.scraperapi.com?api_key={SCRAPER_API_KEY}"
             f"&url={quote_plus(url)}&country_code=tr"
@@ -209,7 +206,6 @@ def sayfayi_istekle_oku(url: str) -> str:
         except Exception:
             pass
 
-        # 2. Deneme: Engellenirse konut IP'si (premium=true) ile dene
         premium_api = (
             f"https://api.scraperapi.com?api_key={SCRAPER_API_KEY}"
             f"&url={quote_plus(url)}&country_code=tr&premium=true"
@@ -258,7 +254,7 @@ def linkten_veri_cek(url: str) -> dict:
         sayfa_metni = soup.get_text(" ", strip=True)
         sayfa_metni_kucuk = sayfa_metni.lower()
 
-        # 1. Ürün Adı Ayıklama (h1 -> og:title -> title)
+        # 1. Ürün Adı Ayıklama
         h1_tag = soup.find("h1")
         og_title = soup.find("meta", property="og:title")
         if h1_tag and len(h1_tag.get_text(" ", strip=True)) > 3:
@@ -271,7 +267,7 @@ def linkten_veri_cek(url: str) -> dict:
         normal_fiyatlar = []
         indirimli_fiyatlar = []
 
-        # 2. Katman: Tüm JSON-LD (schema.org) Blokları
+        # 2. Katman: JSON-LD (schema.org)
         for script in soup.find_all("script", type="application/ld+json"):
             try:
                 if not script.string:
@@ -319,7 +315,7 @@ def linkten_veri_cek(url: str) -> dict:
             except Exception:
                 continue
 
-        # 3. Katman: Gömülü Uygulama State & Script JSON Verileri (Tüm Siteler)
+        # 3. Katman: Gömülü JSON State ve Script Blokları
         for script in soup.find_all("script"):
             icerik = script.string or ""
             if not icerik or len(icerik) < 20:
@@ -330,21 +326,24 @@ def linkten_veri_cek(url: str) -> dict:
                     json_icinden_fiyatlari_topla(next_json, normal_fiyatlar, indirimli_fiyatlar)
                 except Exception:
                     pass
-            elif any(k in icerik.lower() for k in ["discountedprice", "sellingprice", "originalprice", "marketprice", "listprice", "saleprice"]):
+            elif any(k in icerik.lower() for k in [
+                "discountedprice", "sellingprice", "originalprice", "marketprice",
+                "listprice", "saleprice", "cardprice", "loyaltyprice", "campaignprice"
+            ]):
                 for m in re.finditer(
-                    r'"(originalPrice|marketPrice|listPrice|oldPrice|regularPrice|discountedPrice|sellingPrice|salePrice|campaignPrice|finalPrice|currentPrice|price)"\s*:\s*(?:\{\s*"value"\s*:\s*)?"?(\d+(?:[.,]\d{1,2})?)"?',
+                    r'"(originalPrice|marketPrice|listPrice|oldPrice|regularPrice|retailPrice|discountedPrice|sellingPrice|salePrice|campaignPrice|finalPrice|currentPrice|cardPrice|loyaltyPrice|specialPrice|price)"\s*:\s*(?:\{\s*"value"\s*:\s*)?"?(\d+(?:[.,]\d{1,2})?)"?',
                     icerik,
                     re.IGNORECASE
                 ):
                     anahtar = m.group(1).lower()
                     val = metinden_fiyat_ayikla(m.group(2))
                     if 5.0 <= val <= 500000.0:
-                        if anahtar in {"originalprice", "marketprice", "listprice", "oldprice", "regularprice"}:
+                        if anahtar in {"originalprice", "marketprice", "listprice", "oldprice", "regularprice", "retailprice"}:
                             normal_fiyatlar.append(val)
                         else:
                             indirimli_fiyatlar.append(val)
 
-        # 4. Katman: Meta Fiyat Etiketleri
+        # 4. Katman: Meta ve data-price Öznitelikleri
         for meta_prop in ["product:price:amount", "og:price:amount"]:
             m_tag = soup.find("meta", property=meta_prop) or soup.find("meta", attrs={"name": meta_prop})
             if m_tag and m_tag.get("content"):
@@ -352,20 +351,38 @@ def linkten_veri_cek(url: str) -> dict:
                 if val > 0:
                     indirimli_fiyatlar.append(val)
 
-        # 5. Katman: Görsel DOM (Üstü Çizili Normal Fiyatlar ve Güncel Fiyat Etiketleri)
+        for data_el in soup.find_all(attrs={"data-price": True}):
+            val = metinden_fiyat_ayikla(data_el.get("data-price"))
+            if 5.0 <= val <= 500000.0:
+                indirimli_fiyatlar.append(val)
+
+        # 5. Katman: Kart / Sepet / Üye İndirim Etiketleri (Gratis, Watsons, Hepsiburada, Boyner, N11 vb.)
+        kampanya_fiyatlar = []
+        for el in soup.find_all(["span", "div", "p", "strong", "b"]):
+            txt = el.get_text(" ", strip=True)
+            if len(txt) > 55:
+                continue
+            if re.search(r"(?:kart\s*ile|gratis\s*kart|watsons\s*club|sepette|üyelere\s*özel|indirimli\s*fiyat|kampanya\s*fiyatı|özel\s*fiyat)", txt.lower()):
+                for f_eslesme in re.finditer(r"(\d{1,3}(?:\.\d{3})*(?:,\d{2})?)\s*(?:tl|₺)", txt, re.I):
+                    val = metinden_fiyat_ayikla(f_eslesme.group(1))
+                    if 5.0 <= val <= 500000.0:
+                        kampanya_fiyatlar.append(val)
+                        indirimli_fiyatlar.append(val)
+
+        # 6. Katman: Üstü Çizili Normal Fiyatlar ve Görsel Fiyat Etiketleri
         for eski_el in soup.find_all(["del", "s", "strike"]):
             val = metinden_fiyat_ayikla(eski_el.get_text())
             if 5.0 <= val <= 500000.0:
                 normal_fiyatlar.append(val)
             eski_el.decompose()
 
-        for eski_cls_el in soup.find_all(class_=re.compile(r"(old-price|prc-org|a-text-price|list-price|original-price|market-price|before-price)", re.I)):
+        for eski_cls_el in soup.find_all(class_=re.compile(r"(old-price|prc-org|a-text-price|list-price|original-price|market-price|before-price|strikethrough)", re.I)):
             val = metinden_fiyat_ayikla(eski_cls_el.get_text())
             if 5.0 <= val <= 500000.0:
                 normal_fiyatlar.append(val)
             eski_cls_el.decompose()
 
-        for ind_cls_el in soup.find_all(class_=re.compile(r"(campaign-price-content|prc-dsc|prc-slg|sale-price|discount-price|final-price|current-price|new-price|a-price-whole)", re.I)):
+        for ind_cls_el in soup.find_all(class_=re.compile(r"(campaign-price|prc-dsc|prc-slg|sale-price|discount-price|final-price|current-price|new-price|card-price|loyalty-price|a-price-whole)", re.I)):
             val = metinden_fiyat_ayikla(ind_cls_el.get_text())
             if 5.0 <= val <= 500000.0:
                 indirimli_fiyatlar.append(val)
@@ -382,12 +399,17 @@ def linkten_veri_cek(url: str) -> dict:
 
         # Nihai Normal ve İndirimli Fiyat Eşleştirmesi
         if indirimli_fiyatlar:
-            en_yuksek_aday = max(indirimli_fiyatlar + normal_fiyatlar) if normal_fiyatlar else max(indirimli_fiyatlar)
-            # Taksit/aksesuar gibi aşırı küçük değerleri ele (en yüksek değerin %15'inden küçükse alma)
+            tum_adaylar = indirimli_fiyatlar + normal_fiyatlar
+            en_yuksek_aday = max(tum_adaylar)
             gecerli_indirimliler = [f for f in indirimli_fiyatlar if f >= en_yuksek_aday * 0.15]
-            guncel_fiyat = min(gecerli_indirimliler) if gecerli_indirimliler else min(indirimli_fiyatlar)
 
-            gecerli_normaller = [f for f in normal_fiyatlar if f > guncel_fiyat and f <= guncel_fiyat * 5]
+            if kampanya_fiyatlar:
+                gecerli_kampanya = [f for f in kampanya_fiyatlar if f >= en_yuksek_aday * 0.15]
+                guncel_fiyat = min(gecerli_kampanya) if gecerli_kampanya else min(gecerli_indirimliler)
+            else:
+                guncel_fiyat = min(gecerli_indirimliler) if gecerli_indirimliler else min(indirimli_fiyatlar)
+
+            gecerli_normaller = [f for f in tum_adaylar if f > guncel_fiyat and f <= guncel_fiyat * 5]
             etiket_fiyati = max(gecerli_normaller) if gecerli_normaller else 0.0
 
             sonuc["fiyat"] = guncel_fiyat
