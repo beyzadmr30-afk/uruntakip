@@ -197,20 +197,33 @@ def teslimat_seceneklerini_bul(fiyat: float, sayfa_metni: str) -> dict:
 
 def sayfayi_istekle_oku(url: str) -> str:
     if SCRAPER_API_KEY:
-        api_url = (
-            f"http://api.scraperapi.com?api_key={SCRAPER_API_KEY}"
-            f"&url={quote_plus(url)}&country_code=tr&render=true"
+        # 1. Deneme: Türkiye IP'si, 70 sn zaman aşımı (kredi dostu)
+        standart_api = (
+            f"https://api.scraperapi.com?api_key={SCRAPER_API_KEY}"
+            f"&url={quote_plus(url)}&country_code=tr"
         )
-        response = requests.get(api_url, timeout=35)
-        response.raise_for_status()
-        return response.text
+        try:
+            res = requests.get(standart_api, timeout=70)
+            if res.status_code == 200 and len(res.text) > 1500 and "Access Denied" not in res.text:
+                return res.text
+        except Exception:
+            pass
+
+        # 2. Deneme: Engellenirse konut IP'si (premium=true) ile dene
+        premium_api = (
+            f"https://api.scraperapi.com?api_key={SCRAPER_API_KEY}"
+            f"&url={quote_plus(url)}&country_code=tr&premium=true"
+        )
+        res_prem = requests.get(premium_api, timeout=70)
+        res_prem.raise_for_status()
+        return res_prem.text
 
     headers = {
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
         "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
         "Referer": "https://www.google.com/"
     }
-    response = requests.get(url, headers=headers, impersonate="chrome", timeout=15)
+    response = requests.get(url, headers=headers, impersonate="chrome", timeout=20)
     response.raise_for_status()
     return response.text
 
