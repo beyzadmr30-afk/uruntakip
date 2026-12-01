@@ -783,10 +783,6 @@ async function linktenBilgiGetir() {
         return;
     }
 
-    const linkTahmini = linktenBilgiCikar(linkInput);
-    if (linkTahmini.site) document.getElementById("site").value = linkTahmini.site;
-    if (linkTahmini.ad) document.getElementById("ad").value = linkTahmini.ad;
-
     btn.disabled = true;
     btn.innerText = "⏳ Çekiliyor...";
     durumYazisi.style.color = "#67e8f9";
@@ -795,15 +791,20 @@ async function linktenBilgiGetir() {
     try {
         const res = await fetch(`${API_URL}/link-analiz?url=${encodeURIComponent(linkInput)}`);
         const data = await res.json();
+        const linkTahmini = linktenBilgiCikar(linkInput);
 
         if (data.site && data.site.trim()) {
             document.getElementById("site").value = data.site.trim();
+        } else if (linkTahmini.site) {
+            document.getElementById("site").value = linkTahmini.site;
         }
 
         const gelenAd = (data.ad || "").trim();
         const engelliBaslikMi = /access denied|just a moment|güvenlik|captcha|403|forbidden|sayfa bulunamadı|trendyol\.com|hepsiburada\.com/i.test(gelenAd);
         if (gelenAd && !engelliBaslikMi && gelenAd.length > 3) {
             document.getElementById("ad").value = gelenAd;
+        } else if (linkTahmini.ad) {
+            document.getElementById("ad").value = linkTahmini.ad;
         }
 
         if (data.fiyat > 0) {
@@ -826,21 +827,19 @@ async function linktenBilgiGetir() {
             teslimatDegisti();
         }
 
-        let temizMesaj = data.mesaj || "✅ Ürün bilgileri dolduruldu! Fiyatı kontrol edip ekleyebilirsin.";
-        if (temizMesaj.includes(" | Etiket:")) {
-            temizMesaj = temizMesaj.replace(/\s*\|\s*Etiket:[^)]+/, "");
-        }
-
         durumYazisi.style.color = data.basarili ? "#34d399" : "#fcd34d";
         durumYazisi.innerText = data.basarili
-            ? temizMesaj
-            : "ℹ️ Mağaza ve ürün adı linkten dolduruldu; güncel fiyatı yazıp takibe ekleyebilirsin.";
+            ? (data.mesaj || "✅ Ürün bilgileri dolduruldu!")
+            : "ℹ️ Bilgiler butona basıldığında işlendi; eksik kalan fiyatı kontrol edip ekleyebilirsin.";
     } catch (err) {
         console.error("Hata detayı:", err);
+        const linkTahmini = linktenBilgiCikar(linkInput);
+        if (linkTahmini.site) document.getElementById("site").value = linkTahmini.site;
+        if (linkTahmini.ad) document.getElementById("ad").value = linkTahmini.ad;
         document.getElementById("kargo").value = 0;
         document.getElementById("satici_puani").value = 9.0;
         durumYazisi.style.color = "#fcd34d";
-        durumYazisi.innerText = "ℹ️ Mağaza ve ürün adı linkten dolduruldu; güncel fiyatı yazıp takibe ekleyebilirsin.";
+        durumYazisi.innerText = "ℹ️ Bilgiler butona basıldığında dolduruldu; güncel fiyatı yazıp takibe ekleyebilirsin.";
     } finally {
         btn.disabled = false;
         btn.innerText = "⚡ Bilgileri Otomatik Getir";
