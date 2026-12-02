@@ -5,3 +5,5 @@ apscheduler
 requests
 beautifulsoup4
 curl_cffi
+httpx
+beautifulsoup4
