@@ -2,8 +2,12 @@ const API_URL = window.location.hostname === "127.0.0.1" || window.location.host
     ? "http://127.0.0.1:8080"
     : "";
 
-const KISISEL_URUN_DEPOSU_ANAHTARI = "firsat_dedektoru_kisisel_urunler_v1";
-const KISISEL_SECILI_DEPOSU_ANAHTARI = "firsat_dedektoru_secili_idler_v1";
+const SUPABASE_URL = "https://pirwfmvyxestdppisgwn.supabase.co";
+const SUPABASE_ANON_KEY = "pirwfmvyxestdppisgwn";
+
+const supabaseClient = (window.supabase && SUPABASE_URL && !SUPABASE_ANON_KEY.startsWith("BURAYA_"))
+    ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
+    : null;
 
 let mevcutToplamMaliyet = 0;
 let tumUrunler = [];
@@ -11,19 +15,37 @@ let seciliUrunIdleri = new Set();
 let aktifGrafik = null;
 let sonCekilenAdreseKargo = 0;
 let bildirilenHedefDurumlari = new Set();
+let otomatikVeriCekildiMi = false;
+let sonBenzerOneriler = [];
+let aktifKullaniciId = null;
 
-document.addEventListener("DOMContentLoaded", () => {
+document.addEventListener("DOMContentLoaded", async () => {
     takimyildizBaslat();
     bildirimButonuDurumunuGuncelle();
+    ekleButonuDurumunuGuncelle(false);
 
     const kayitliButce = localStorage.getItem("kullaniciHedefButce");
     if (kayitliButce) {
         document.getElementById("hedefButceInput").value = kayitliButce;
     }
 
+    const formEl = document.getElementById("urunForm");
+    if (formEl) {
+        formEl.addEventListener("input", () => {
+            if (!otomatikVeriCekildiMi) {
+                const adVal = (document.getElementById("ad")?.value || "").trim();
+                const fiyatVal = parseFloat(document.getElementById("fiyat")?.value || "0");
+                ekleButonuDurumunuGuncelle(adVal.length > 1 && fiyatVal > 0);
+            }
+        });
+    }
+
     const linkInputEl = document.getElementById("link");
     if (linkInputEl) {
         linkInputEl.addEventListener("input", () => {
+            otomatikVeriCekildiMi = false;
+            ekleButonuDurumunuGuncelle(false);
+
             const tahmin = linktenBilgiCikar(linkInputEl.value);
             if (tahmin.site) document.getElementById("site").value = tahmin.site;
             if (tahmin.ad) document.getElementById("ad").value = tahmin.ad;
@@ -31,46 +53,50 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     filtreCubuguOlustur();
-    urunleriYukle();
+    await oturumHazirlaVeYukle();
 });
 
-function kisiselUrunleriOku() {
-    try {
-        const ham = localStorage.getItem(KISISEL_URUN_DEPOSU_ANAHTARI);
-        const liste = ham ? JSON.parse(ham) : [];
-        return Array.isArray(liste) ? liste : [];
-    } catch (e) {
-        console.warn("Yerel ürün listesi okunamadı:", e);
-        return [];
+async function oturumHazirlaVeYukle() {
+    if (!supabaseClient) {
+        console.warn("Supabase istemcisi başlatılamadı; SUPABASE_ANON_KEY değerini kontrol et.");
+        listeyiRenderEt();
+        return;
     }
-}
 
-function kisiselUrunleriYaz(liste) {
     try {
-        localStorage.setItem(KISISEL_URUN_DEPOSU_ANAHTARI, JSON.stringify(liste));
-        localStorage.setItem(
-            KISISEL_SECILI_DEPOSU_ANAHTARI,
-            JSON.stringify([...seciliUrunIdleri])
-        );
-    } catch (e) {
-        console.warn("Yerel ürün listesi kaydedilemedi:", e);
-    }
-}
+        const { data: sessionData } = await supabaseClient.auth.getSession();
+        let userId = sessionData?.session?.user?.id || null;
 
-function kisiselSeciliIdleriOku(mevcutUrunler) {
-    const gecerliIdSeti = new Set(mevcutUrunler.map(u => u.id));
-    try {
-        const hamSecili = localStorage.getItem(KISISEL_SECILI_DEPOSU_ANAHTARI);
-        if (hamSecili !== null) {
-            const dizi = JSON.parse(hamSecili);
-            if (Array.isArray(dizi)) {
-                return new Set(dizi.filter(id => gecerliIdSeti.has(id)));
+        if (!userId) {
+            const { data: signInData, error: signInError } = await supabaseClient.auth.signInAnonymously();
+            if (signInError) {
+                console.error("Anonim oturum açılamadı:", signInError.message);
+                listeyiRenderEt();
+                return;
             }
+            userId = signInData?.user?.id || null;
         }
-    } catch (e) {
-        console.warn("Seçili ürünler okunamadı:", e);
+
+        aktifKullaniciId = userId;
+        await urunleriYukle();
+    } catch (err) {
+        console.error("Oturum hazırlama hatası:", err);
+        listeyiRenderEt();
     }
-    return new Set(mevcutUrunler.map(u => u.id));
+}
+
+function ekleButonuDurumunuGuncelle(aktifMi) {
+    const formEl = document.getElementById("urunForm");
+    if (!formEl) return;
+    const submitBtn = formEl.querySelector('button[type="submit"]');
+    if (!submitBtn) return;
+
+    submitBtn.disabled = !aktifMi;
+    submitBtn.style.opacity = aktifMi ? "1" : "0.45";
+    submitBtn.style.cursor = aktifMi ? "pointer" : "not-allowed";
+    submitBtn.title = aktifMi
+        ? "Ürünü takip listesine ekle"
+        : "Önce '⚡ Bilgileri Otomatik Getir' ile verileri çekin";
 }
 
 function urunAnalizMetrikleriniHesapla(urun) {
@@ -343,15 +369,43 @@ function siteFiltreSecenekleriniGuncelle() {
 }
 
 async function urunleriYukle() {
-    const hamListe = kisiselUrunleriOku();
-    tumUrunler = hamListe.map(urunAnalizMetrikleriniHesapla);
-    seciliUrunIdleri = kisiselSeciliIdleriOku(tumUrunler);
-    kisiselUrunleriYaz(tumUrunler);
+    if (!supabaseClient || !aktifKullaniciId) {
+        listeyiRenderEt();
+        return;
+    }
 
-    siteFiltreSecenekleriniGuncelle();
-    sepetToplaminiHesapla();
-    listeyiRenderEt();
-    hedefFiyatAlarmlariniKontrolEt();
+    const ilkYukleme = tumUrunler.length === 0;
+
+    try {
+        const { data, error } = await supabaseClient
+            .from("urunler")
+            .select("*")
+            .eq("user_id", aktifKullaniciId)
+            .order("created_at", { ascending: false });
+
+        if (error) {
+            console.error("Ürünler çekilemedi:", error.message);
+            return;
+        }
+
+        tumUrunler = (data || []).map(urunAnalizMetrikleriniHesapla);
+
+        if (ilkYukleme) {
+            seciliUrunIdleri = new Set(tumUrunler.map(u => u.id));
+        } else {
+            const gecerliIdler = new Set(tumUrunler.map(u => u.id));
+            seciliUrunIdleri.forEach(id => {
+                if (!gecerliIdler.has(id)) seciliUrunIdleri.delete(id);
+            });
+        }
+
+        siteFiltreSecenekleriniGuncelle();
+        sepetToplaminiHesapla();
+        listeyiRenderEt();
+        hedefFiyatAlarmlariniKontrolEt();
+    } catch (err) {
+        console.error("Veritabanı okuma hatası:", err);
+    }
 }
 
 function sepetSecimiDegisti(urunId, isChecked) {
@@ -360,7 +414,6 @@ function sepetSecimiDegisti(urunId, isChecked) {
     } else {
         seciliUrunIdleri.delete(urunId);
     }
-    kisiselUrunleriYaz(tumUrunler);
     sepetToplaminiHesapla();
     listeyiRenderEt();
 }
@@ -495,13 +548,13 @@ function listeyiRenderEt() {
                 <div class="card-header">
                     <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
                         <label style="display:inline-flex; align-items:center; gap:5px; cursor:pointer; background:rgba(30,41,59,0.8); border:1px solid rgba(148,163,184,0.2); padding:4px 8px; border-radius:8px; font-size:0.76rem; font-weight:600; color:#cbd5e1;" title="Sepet toplamına dahil et">
-                            <input type="checkbox" style="width:auto;" ${sepetteSecili ? "checked" : ""} onchange="sepetSecimiDegisti(${urun.id}, this.checked)">
+                            <input type="checkbox" style="width:auto;" ${sepetteSecili ? "checked" : ""} onchange="sepetSecimiDegisti('${urun.id}', this.checked)">
                             Sepete Dahil
                         </label>
                         <span class="site-tag">${urun.site}</span>
                         <span class="score-tag">⭐ ${urun.fiyat_guven_skoru}/100</span>
                     </div>
-                    <button onclick="urunSil(${urun.id})" title="Takip listesinden çıkar" style="background:rgba(239,68,68,0.18); color:#f87171; border:1px solid rgba(248,113,113,0.3); padding:4px 9px; border-radius:8px; cursor:pointer; font-size:0.78rem; font-weight:700;">
+                    <button onclick="urunSil('${urun.id}')" title="Takip listesinden çıkar" style="background:rgba(239,68,68,0.18); color:#f87171; border:1px solid rgba(248,113,113,0.3); padding:4px 9px; border-radius:8px; cursor:pointer; font-size:0.78rem; font-weight:700;">
                         🗑️ Sil
                     </button>
                 </div>
@@ -527,7 +580,7 @@ function listeyiRenderEt() {
                         <input type="number" id="min-${urun.id}" value="${urun.min_hedef}" placeholder="Min TL" style="padding:6px; font-size:0.84rem;">
                         <span style="color:#64748b;">-</span>
                         <input type="number" id="max-${urun.id}" value="${urun.max_hedef}" placeholder="Max TL" style="padding:6px; font-size:0.84rem;">
-                        <button onclick="aralikKaydet(${urun.id})" style="background:#6366f1; color:white; border:none; padding:7px 11px; border-radius:8px; cursor:pointer; font-size:0.8rem; font-weight:700;">
+                        <button onclick="aralikKaydet('${urun.id}')" style="background:#6366f1; color:white; border:none; padding:7px 11px; border-radius:8px; cursor:pointer; font-size:0.8rem; font-weight:700;">
                             Kaydet
                         </button>
                     </div>
@@ -540,7 +593,7 @@ function listeyiRenderEt() {
                     <div style="display:flex; flex-direction:column; gap:6px;">
                         <input type="number" step="0.01" id="yeniFiyat-${urun.id}" value="${urun.fiyat}" placeholder="Yeni ürün fiyatı (TL)" style="padding:6px; font-size:0.84rem;">
                         <input type="text" id="yeniNot-${urun.id}" value="${urun.teslimat_notu}" placeholder="Örn: Sepette 100 TL kupon var" style="padding:6px; font-size:0.84rem;">
-                        <button onclick="hizliGuncelleKaydet(${urun.id})" style="background:#d97706; color:white; border:none; padding:7px 10px; border-radius:8px; cursor:pointer; font-size:0.8rem; font-weight:700;">
+                        <button onclick="hizliGuncelleKaydet('${urun.id}')" style="background:#d97706; color:white; border:none; padding:7px 10px; border-radius:8px; cursor:pointer; font-size:0.8rem; font-weight:700;">
                             Güncelle
                         </button>
                     </div>
@@ -549,9 +602,9 @@ function listeyiRenderEt() {
 
             <div class="card-actions" style="flex-wrap:wrap; gap:6px;">
                 ${linkButonu}
-                <button class="btn-outline" onclick="duzenleAcKapat(${urun.id})">✏️ Kupon/Not</button>
-                <button class="btn-outline" onclick="grafikAc(${urun.id})">📈 Grafik</button>
-                <button class="btn-outline" onclick="benzerUrunleriGoster(${urun.id})">🔍 Benzerler</button>
+                <button class="btn-outline" onclick="duzenleAcKapat('${urun.id}')">✏️ Kupon/Not</button>
+                <button class="btn-outline" onclick="grafikAc('${urun.id}')">📈 Grafik</button>
+                <button class="btn-outline" onclick="benzerUrunleriGoster('${urun.id}')">🔍 Benzerler</button>
             </div>
         `;
         liste.appendChild(kart);
@@ -564,32 +617,457 @@ function duzenleAcKapat(urunId) {
     kutu.style.display = kutu.style.display === "none" ? "block" : "none";
 }
 
-function hizliGuncelleKaydet(urunId) {
+async function hizliGuncelleKaydet(urunId) {
     const yeniFiyat = parseFloat(document.getElementById(`yeniFiyat-${urunId}`).value);
     const yeniNot = document.getElementById(`yeniNot-${urunId}`).value.trim();
-    if (isNaN(yeniFiyat) || yeniFiyat <= 0) return;
+    if (isNaN(yeniFiyat) || yeniFiyat <= 0 || !supabaseClient || !aktifKullaniciId) return;
 
-    tumUrunler = tumUrunler.map(u => {
-        if (u.id !== urunId) return u;
-        const guncelNet = Number((yeniFiyat + (parseFloat(u.kargo) || 0)).toFixed(2));
-        const yeniGecmis = [
-            ...(Array.isArray(u.gecmis) ? u.gecmis : []),
-            { tarih: new Date().toLocaleDateString("tr-TR"), fiyat: guncelNet }
-        ].slice(-20);
+    const mevcut = tumUrunler.find(u => u.id === urunId);
+    if (!mevcut) return;
 
-        return urunAnalizMetrikleriniHesapla({
-            ...u,
+    const guncelNet = Number((yeniFiyat + (parseFloat(mevcut.kargo) || 0)).toFixed(2));
+    const yeniGecmis = [
+        ...(Array.isArray(mevcut.gecmis) ? mevcut.gecmis : []),
+        { tarih: new Date().toLocaleDateString("tr-TR"), fiyat: guncelNet }
+    ].slice(-20);
+
+    const { error } = await supabaseClient
+        .from("urunler")
+        .update({
             fiyat: yeniFiyat,
             teslimat_notu: yeniNot,
             gecmis: yeniGecmis
-        });
-    });
+        })
+        .eq("id", urunId)
+        .eq("user_id", aktifKullaniciId);
 
-    kisiselUrunleriYaz(tumUrunler);
-    urunleriYukle();
+    if (!error) {
+        await urunleriYukle();
+    }
 }
 
-function urunSil(urunId) {
-    tumUrunler = tumUrunler.filter(u => u.id !== urunId);
-    seciliUrunIdleri.delete(urunId);
-    kisiselUrunleriYaz(tumUrun
+async function urunSil(urunId) {
+    if (!supabaseClient || !aktifKullaniciId) return;
+
+    const { error } = await supabaseClient
+        .from("urunler")
+        .delete()
+        .eq("id", urunId)
+        .eq("user_id", aktifKullaniciId);
+
+    if (!error) {
+        seciliUrunIdleri.delete(urunId);
+        await urunleriYukle();
+    }
+}
+
+function butceKaydet() {
+    const deger = document.getElementById("hedefButceInput").value;
+    if (deger) {
+        localStorage.setItem("kullaniciHedefButce", deger);
+    } else {
+        localStorage.removeItem("kullaniciHedefButce");
+    }
+    butceKontrolEt();
+    akilliOzetGuncelle();
+}
+
+function butceKontrolEt() {
+    const inputVal = document.getElementById("hedefButceInput").value;
+    const hedef = parseFloat(inputVal);
+    const rozet = document.getElementById("butceDurumRozeti");
+    const halka = document.getElementById("butceHalkasi");
+    const yuzdeText = document.getElementById("butceYuzdeText");
+    const cevre = 314.16;
+
+    if (!inputVal || isNaN(hedef) || hedef <= 0) {
+        rozet.className = "badge badge-normal";
+        rozet.innerText = "Hedef Bütçe Girilmedi";
+        if (halka) halka.style.strokeDashoffset = cevre;
+        if (yuzdeText) yuzdeText.innerText = "%0";
+        return;
+    }
+
+    const oran = Math.min((mevcutToplamMaliyet / hedef) * 100, 100);
+    const gercekYuzde = Math.round((mevcutToplamMaliyet / hedef) * 100);
+    if (halka) {
+        halka.style.strokeDashoffset = cevre - (cevre * oran) / 100;
+        halka.style.stroke = mevcutToplamMaliyet > hedef ? "#f87171" : "#22d3ee";
+    }
+    if (yuzdeText) {
+        yuzdeText.innerText = `%${gercekYuzde}`;
+    }
+
+    if (mevcutToplamMaliyet === 0) {
+        rozet.className = "badge badge-normal";
+        rozet.innerText = `Seçili Ürün Yok (Limit: ${hedef.toFixed(0)} TL)`;
+    } else if (mevcutToplamMaliyet <= hedef) {
+        rozet.className = "badge badge-ok";
+        rozet.innerText = `🟢 Uygun (+${(hedef - mevcutToplamMaliyet).toFixed(0)} TL Kârda)`;
+    } else {
+        rozet.className = "badge badge-warn";
+        rozet.innerText = `🔴 Limit Aşıldı (+${(mevcutToplamMaliyet - hedef).toFixed(0)} TL)`;
+    }
+}
+
+async function veritabaninaUrunEkle(kayitObjesi) {
+    if (!supabaseClient || !aktifKullaniciId) {
+        toastGoster("Veritabanı bağlantısı henüz hazır değil.");
+        return null;
+    }
+
+    const { data, error } = await supabaseClient
+        .from("urunler")
+        .insert([{
+            user_id: aktifKullaniciId,
+            ad: kayitObjesi.ad,
+            site: kayitObjesi.site,
+            link: kayitObjesi.link || "",
+            etiket_fiyati: kayitObjesi.etiket_fiyati || 0,
+            fiyat: kayitObjesi.fiyat || 0,
+            kargo: kayitObjesi.kargo || 0,
+            satici_puani: kayitObjesi.satici_puani || 9.0,
+            min_hedef: kayitObjesi.min_hedef || 0,
+            max_hedef: kayitObjesi.max_hedef || 0,
+            teslimat_notu: kayitObjesi.teslimat_notu || "",
+            gecmis: kayitObjesi.gecmis || []
+        }])
+        .select()
+        .single();
+
+    if (error) {
+        console.error("Ürün eklenemedi:", error.message);
+        toastGoster("Ürün veritabanına kaydedilirken hata oluştu.");
+        return null;
+    }
+
+    return data;
+}
+
+document.getElementById("urunForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const eskiFiyatEl = document.getElementById("etiket_fiyati") || document.getElementById("ilk_fiyat") || document.getElementById("ilkFiyat");
+    const eskiFiyatVal = eskiFiyatEl && eskiFiyatEl.value ? parseFloat(eskiFiyatEl.value) : 0;
+    const fiyatVal = parseFloat(document.getElementById("fiyat").value) || 0;
+    const kargoVal = parseFloat(document.getElementById("kargo").value) || 0;
+    const puanVal = parseFloat(document.getElementById("satici_puani").value) || 9.0;
+
+    const eklenen = await veritabaninaUrunEkle({
+        ad: document.getElementById("ad").value.trim(),
+        site: document.getElementById("site").value.trim(),
+        link: document.getElementById("link").value.trim(),
+        etiket_fiyati: eskiFiyatVal,
+        fiyat: fiyatVal,
+        kargo: kargoVal,
+        satici_puani: puanVal,
+        min_hedef: 0,
+        max_hedef: 0,
+        teslimat_notu: "",
+        gecmis: [{ tarih: new Date().toLocaleDateString("tr-TR"), fiyat: Number((fiyatVal + kargoVal).toFixed(2)) }]
+    });
+
+    if (eklenen?.id) {
+        seciliUrunIdleri.add(eklenen.id);
+    }
+
+    e.target.reset();
+    otomatikVeriCekildiMi = false;
+    ekleButonuDurumunuGuncelle(false);
+    document.getElementById("scraperDurum").innerText = "";
+    await urunleriYukle();
+});
+
+async function aralikKaydet(urunId) {
+    if (!supabaseClient || !aktifKullaniciId) return;
+    const minVal = parseFloat(document.getElementById(`min-${urunId}`).value) || 0;
+    const maxVal = parseFloat(document.getElementById(`max-${urunId}`).value) || 0;
+
+    const { error } = await supabaseClient
+        .from("urunler")
+        .update({ min_hedef: minVal, max_hedef: maxVal })
+        .eq("id", urunId)
+        .eq("user_id", aktifKullaniciId);
+
+    if (!error) {
+        await urunleriYukle();
+    }
+}
+
+async function benzerUrunuListeyeEkle(index) {
+    const item = sonBenzerOneriler[index];
+    if (!item) return;
+
+    const fiyatVal = parseFloat(item.fiyat) || 0;
+    const eklenen = await veritabaninaUrunEkle({
+        ad: (item.ad || "Benzer Ürün").trim(),
+        site: (item.site || "Mağaza").trim(),
+        link: (item.link || "").trim(),
+        etiket_fiyati: 0,
+        fiyat: fiyatVal,
+        kargo: 0,
+        satici_puani: 9.0,
+        min_hedef: 0,
+        max_hedef: 0,
+        teslimat_notu: "Benzer ürün önerilerinden eklendi",
+        gecmis: [{ tarih: new Date().toLocaleDateString("tr-TR"), fiyat: fiyatVal }]
+    });
+
+    if (eklenen?.id) {
+        seciliUrunIdleri.add(eklenen.id);
+        await urunleriYukle();
+        toastGoster(`<strong>${eklenen.ad}</strong> takip listene eklendi!`);
+    }
+}
+
+async function benzerUrunleriGoster(urunId) {
+    const urun = tumUrunler.find(u => u.id === urunId);
+    if (!urun) return;
+
+    const minVal = parseFloat(document.getElementById(`min-${urunId}`).value) || 0;
+    const maxVal = parseFloat(document.getElementById(`max-${urunId}`).value) || 10000;
+
+    document.getElementById("benzerModal").style.display = "block";
+    document.getElementById("benzerAltBaslik").innerText = `"${urun.ad}" için ${minVal} TL - ${maxVal} TL aralığındaki alternatifler aranıyor...`;
+    const listeEl = document.getElementById("benzerUrunListesi");
+    listeEl.innerHTML = "<p>⏳ Piyasa taranıyor...</p>";
+
+    try {
+        const res = await fetch(`${API_URL}/benzer-urunler?ad=${encodeURIComponent(urun.ad)}&min_fiyat=${minVal}&max_fiyat=${maxVal}`);
+        const data = await res.json();
+
+        document.getElementById("benzerAltBaslik").innerText = `${minVal} TL - ${maxVal} TL aralığında bulunan benzer ürünler:`;
+        listeEl.innerHTML = "";
+        sonBenzerOneriler = Array.isArray(data.oneriler) ? data.oneriler : [];
+
+        if (sonBenzerOneriler.length === 0) {
+            listeEl.innerHTML = "<p>Bu fiyat aralığında benzer ürün bulunamadı. Aralığı biraz genişletip tekrar deneyin.</p>";
+            return;
+        }
+
+        sonBenzerOneriler.forEach((item, idx) => {
+            const satir = document.createElement("div");
+            satir.style = "display:flex; justify-content:space-between; align-items:center; gap:12px; padding:12px; border:1px solid rgba(148,163,184,0.2); border-radius:12px; background:rgba(30,41,59,0.5);";
+            satir.innerHTML = `
+                <div style="flex:1; min-width:0;">
+                    <span class="site-tag">${item.site}</span>
+                    <strong style="display:block; margin-top:4px; font-size:0.95rem; color:#f8fafc;">${item.ad}</strong>
+                </div>
+                <div style="display:flex; align-items:center; gap:10px; flex-shrink:0;">
+                    <div style="text-align:right;">
+                        <strong style="color:#34d399; font-size:1.05rem; display:block;">${Number(item.fiyat).toFixed(2)} TL</strong>
+                        <a href="${item.link}" target="_blank" style="font-size:0.8rem; color:#67e8f9; text-decoration:none; font-weight:600;">Ürüne Git ↗</a>
+                    </div>
+                    <button onclick="benzerUrunuListeyeEkle(${idx})" style="background:#10b981; color:white; border:none; padding:8px 11px; border-radius:9px; cursor:pointer; font-size:0.8rem; font-weight:700; white-space:nowrap;">
+                        + Ekle
+                    </button>
+                </div>
+            `;
+            listeEl.appendChild(satir);
+        });
+    } catch (err) {
+        listeEl.innerHTML = "<p>Benzer ürünler çekilirken bir hata oluştu.</p>";
+    }
+}
+
+function grafikAc(urunId) {
+    const urun = tumUrunler.find(u => u.id === urunId);
+    if (!urun) return;
+
+    document.getElementById("grafikModal").style.display = "block";
+    document.getElementById("modalBaslik").innerText = `${urun.ad} - Fiyat Geçmişi`;
+
+    const ctx = document.getElementById("fiyatGrafigi").getContext("2d");
+    if (aktifGrafik) aktifGrafik.destroy();
+
+    aktifGrafik = new Chart(ctx, {
+        type: "line",
+        data: {
+            labels: (urun.gecmis || []).map(g => g.tarih),
+            datasets: [{
+                label: "Net Maliyet (TL)",
+                data: (urun.gecmis || []).map(g => g.fiyat),
+                borderColor: "#22d3ee",
+                backgroundColor: "rgba(34, 211, 238, 0.16)",
+                borderWidth: 3,
+                pointRadius: 5,
+                pointBackgroundColor: "#6366f1",
+                tension: 0.35,
+                fill: true
+            }]
+        },
+        options: {
+            responsive: true,
+            plugins: {
+                legend: { labels: { color: "#e2e8f0" } }
+            },
+            scales: {
+                x: { ticks: { color: "#94a3b8" }, grid: { color: "rgba(148,163,184,0.12)" } },
+                y: { ticks: { color: "#94a3b8" }, grid: { color: "rgba(148,163,184,0.12)" } }
+            }
+        }
+    });
+}
+
+function modalKapat(modalId) {
+    document.getElementById(modalId).style.display = "none";
+}
+
+function teslimatDegisti() {
+    const teslimatSelect = document.getElementById("teslimat_secimi");
+    const kargoInput = document.getElementById("kargo");
+    if (!teslimatSelect || !kargoInput) return;
+
+    if (teslimatSelect.value === "magaza") {
+        kargoInput.value = 0;
+    } else {
+        kargoInput.value = sonCekilenAdreseKargo;
+    }
+}
+
+function linktenBilgiCikar(hamLink) {
+    try {
+        const parsed = new URL(hamLink.trim());
+        const host = parsed.hostname.replace(/^www\./i, "").replace(/^m\./i, "");
+        const anaDomain = host.split(".")[0] || "";
+
+        const bilinenSiteler = {
+            trendyol: "Trendyol",
+            hepsiburada: "Hepsiburada",
+            n11: "N11",
+            amazon: "Amazon",
+            bkmkitap: "Bkmkitap",
+            gratis: "Gratis",
+            watsons: "Watsons",
+            boyner: "Boyner",
+            lcwaikiki: "LC Waikiki",
+            defacto: "DeFacto",
+            koton: "Koton",
+            mavi: "Mavi",
+            teknosa: "Teknosa",
+            vatanbilgisayar: "Vatan Bilgisayar",
+            mediamarkt: "MediaMarkt",
+            kitapyurdu: "Kitapyurdu",
+            dr: "D&R",
+            sephora: "Sephora",
+            ikea: "IKEA"
+        };
+
+        const siteAdi = bilinenSiteler[anaDomain.toLowerCase()]
+            || (anaDomain ? anaDomain.charAt(0).toUpperCase() + anaDomain.slice(1) : "");
+
+        const parcalar = parsed.pathname
+            .split("/")
+            .filter(Boolean)
+            .filter(p => !/^(p-|pd-|urun-|product-|k-|c-|marka-|s-|sr|butik|liste)/i.test(p));
+
+        const tireliParcalar = parcalar.filter(p => p.includes("-") && !/^\d+$/.test(p));
+        let adayParca = tireliParcalar.sort((a, b) => b.length - a.length)[0]
+            || parcalar.find(p => !/^\d+$/.test(p) && p.length > 2)
+            || "";
+
+        adayParca = decodeURIComponent(adayParca)
+            .replace(/-[a-z0-9]{2,8}-p-\d+.*$/i, "")
+            .replace(/-p-\d+.*$/i, "")
+            .replace(/-pm-[a-z0-9]+.*$/i, "")
+            .replace(/[-_]+/g, " ")
+            .replace(/\b\d{6,}\b/g, "")
+            .replace(/\s+/g, " ")
+            .trim();
+
+        const baslikCase = adayParca
+            ? adayParca.replace(/\S+/g, kelime => kelime.charAt(0).toLocaleUpperCase("tr-TR") + kelime.slice(1).toLocaleLowerCase("tr-TR"))
+            : "";
+
+        return { site: siteAdi, ad: baslikCase };
+    } catch {
+        return { site: "", ad: "" };
+    }
+}
+
+async function linktenBilgiGetir() {
+    const linkInput = document.getElementById("link").value.trim();
+    const durumYazisi = document.getElementById("scraperDurum");
+    const btn = document.getElementById("otomatikCekBtn");
+
+    if (!linkInput) {
+        durumYazisi.style.color = "#f87171";
+        durumYazisi.innerText = "Lütfen önce bir ürün linki yapıştırın.";
+        return;
+    }
+
+    otomatikVeriCekildiMi = false;
+    ekleButonuDurumunuGuncelle(false);
+
+    btn.disabled = true;
+    btn.innerText = "⏳ Çekiliyor...";
+    durumYazisi.style.color = "#67e8f9";
+    durumYazisi.innerText = "Sayfa analiz ediliyor, lütfen bekleyin...";
+
+    try {
+        const res = await fetch(`${API_URL}/link-analiz?url=${encodeURIComponent(linkInput)}`);
+        const data = await res.json();
+        const linkTahmini = linktenBilgiCikar(linkInput);
+
+        if (data.site && data.site.trim()) {
+            document.getElementById("site").value = data.site.trim();
+        } else if (linkTahmini.site) {
+            document.getElementById("site").value = linkTahmini.site;
+        }
+
+        const gelenAd = (data.ad || "").trim();
+        const engelliBaslikMi = /access denied|just a moment|güvenlik|captcha|403|forbidden|sayfa bulunamadı|trendyol\.com|hepsiburada\.com/i.test(gelenAd);
+        if (gelenAd && !engelliBaslikMi && gelenAd.length > 3) {
+            document.getElementById("ad").value = gelenAd;
+        } else if (linkTahmini.ad) {
+            document.getElementById("ad").value = linkTahmini.ad;
+        }
+
+        if (data.fiyat > 0) {
+            document.getElementById("fiyat").value = data.fiyat;
+        }
+
+        const gelenEskiFiyat = data.etiket_fiyati || data.ilk_fiyat || 0;
+        const eskiFiyatKutusu = document.getElementById("etiket_fiyati");
+        if (eskiFiyatKutusu) {
+            eskiFiyatKutusu.value = gelenEskiFiyat > data.fiyat ? gelenEskiFiyat : "";
+        }
+
+        sonCekilenAdreseKargo = data.kargo !== undefined ? data.kargo : 0;
+        document.getElementById("kargo").value = sonCekilenAdreseKargo;
+        document.getElementById("satici_puani").value = data.satici_puani || 9.0;
+
+        const teslimatSelect = document.getElementById("teslimat_secimi");
+        if (teslimatSelect) {
+            teslimatSelect.value = (data.magaza_teslim_var && sonCekilenAdreseKargo === 0) ? "magaza" : "adrese";
+            teslimatDegisti();
+        }
+
+        const gecerliFiyatVar = parseFloat(document.getElementById("fiyat").value || "0") > 0;
+        const gecerliAdVar = (document.getElementById("ad").value || "").trim().length > 1;
+
+        if (data.basarili || (gecerliFiyatVar && gecerliAdVar)) {
+            otomatikVeriCekildiMi = true;
+            ekleButonuDurumunuGuncelle(true);
+        } else {
+            ekleButonuDurumunuGuncelle(false);
+        }
+
+        durumYazisi.style.color = data.basarili ? "#34d399" : "#fcd34d";
+        durumYazisi.innerText = data.basarili
+            ? (data.mesaj || "✅ Ürün bilgileri dolduruldu, şimdi ekleyebilirsin!")
+            : "ℹ️ Bilgiler işlendi; fiyat geldiyse ekle butonu açılır, eksikse fiyatı girip ekleyebilirsin.";
+    } catch (err) {
+        console.error("Hata detayı:", err);
+        const linkTahmini = linktenBilgiCikar(linkInput);
+        if (linkTahmini.site) document.getElementById("site").value = linkTahmini.site;
+        if (linkTahmini.ad) document.getElementById("ad").value = linkTahmini.ad;
+        document.getElementById("kargo").value = 0;
+        document.getElementById("satici_puani").value = 9.0;
+        ekleButonuDurumunuGuncelle(false);
+        durumYazisi.style.color = "#fcd34d";
+        durumYazisi.innerText = "ℹ️ Otomatik fiyat çekilemedi; fiyatı girersen ekle butonu aktif olur.";
+    } finally {
+        btn.disabled = false;
+        btn.innerText = "⚡ Bilgileri Otomatik Getir";
+    }
+}
