@@ -836,6 +836,40 @@ async function benzerUrunuListeyeEkle(index) {
     }
 }
 
+function dogrudanUrunLinkiHazirla(hamLink, urunAdi = "", siteAdi = "") {
+    const sorguMetni = `${siteAdi} ${urunAdi}`.trim();
+    const yedekAramaLinki = `https://www.google.com/search?q=${encodeURIComponent(sorguMetni)}`;
+
+    if (!hamLink || typeof hamLink !== "string") {
+        return yedekAramaLinki;
+    }
+
+    const temiz = hamLink.trim();
+    if (!temiz.startsWith("http")) {
+        return yedekAramaLinki;
+    }
+
+    try {
+        const urlObj = new URL(temiz);
+        const host = urlObj.hostname.toLowerCase();
+
+        if (host.includes("google.") && urlObj.pathname === "/url") {
+            const hedef = urlObj.searchParams.get("q") || urlObj.searchParams.get("url");
+            if (hedef && hedef.startsWith("http")) {
+                return hedef;
+            }
+        }
+
+        if (host.includes("google.") && urlObj.pathname.startsWith("/search")) {
+            return temiz;
+        }
+
+        return temiz;
+    } catch {
+        return yedekAramaLinki;
+    }
+}
+
 async function kartAltBenzerAcKapat(urunId) {
     const kutu = document.getElementById(`kartBenzerKutusu-${urunId}`);
     const okEl = document.getElementById(`benzerSatirOk-${urunId}`);
@@ -869,8 +903,10 @@ async function kartAltBenzerAcKapat(urunId) {
         }
 
         oneriler.forEach(item => {
+            const temizLink = dogrudanUrunLinkiHazirla(item.link, item.ad, item.site);
+            const kayitItem = { ...item, link: temizLink };
             const idx = sonBenzerOneriler.length;
-            sonBenzerOneriler.push(item);
+            sonBenzerOneriler.push(kayitItem);
 
             const satir = document.createElement("div");
             satir.style = "display:flex; justify-content:space-between; align-items:center; gap:8px; padding:6px 8px; border-radius:7px; background:rgba(15,23,42,0.7); border:1px solid rgba(148,163,184,0.14); font-size:0.75rem;";
@@ -880,7 +916,7 @@ async function kartAltBenzerAcKapat(urunId) {
                 </div>
                 <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
                     <span style="color:#34d399; font-weight:700;">${Number(item.fiyat).toFixed(2)} TL</span>
-                    ${item.link ? `<a href="${item.link}" target="_blank" style="color:#67e8f9; text-decoration:none; font-weight:700;">↗</a>` : ""}
+                    <a href="${temizLink}" target="_blank" rel="noopener noreferrer" style="color:#67e8f9; text-decoration:none; font-weight:700;">↗</a>
                     <button type="button" onclick="benzerUrunuListeyeEkle(${idx})" style="background:#10b981; color:#fff; border:none; padding:3px 6px; border-radius:5px; cursor:pointer; font-size:0.7rem; font-weight:700;">+ Ekle</button>
                 </div>
             `;
