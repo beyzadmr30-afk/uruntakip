@@ -246,7 +246,6 @@ function hedefFiyatAlarmlariniKontrolEt() {
     bildirilenHedefDurumlari = yeniSet;
 }
 
-/* İnteraktif Geometrik Takımyıldız Arka Plan Animasyonu */
 function takimyildizBaslat() {
     const canvas = document.getElementById("constellationCanvas");
     if (!canvas) return;
@@ -611,11 +610,11 @@ function listeyiRenderEt() {
                 </div>
 
                 <div style="margin-top:10px; padding-top:8px; border-top:1px solid rgba(148,163,184,0.14);">
-                    <button type="button" id="benzerSatirBtn-${urun.id}" onclick="kartAltBenzerAcKapat('${urun.id}')" style="width:100%; display:flex; justify-content:space-between; align-items:center; background:rgba(30,41,59,0.55); border:1px dashed rgba(148,163,184,0.28); color:#cbd5e1; padding:7px 10px; border-radius:9px; cursor:pointer; font-size:0.78rem; font-weight:600;">
+                    <div id="benzerSatirBtn-${urun.id}" onclick="kartAltBenzerAcKapat('${urun.id}')" style="display:flex; justify-content:space-between; align-items:center; padding:6px 4px; cursor:pointer; font-size:0.78rem; color:#94a3b8; font-weight:600; user-select:none;">
                         <span>🔍 Benzer ürünleri göster</span>
-                        <span id="benzerSatirOk-${urun.id}" style="color:#94a3b8;">▾</span>
-                    </button>
-                    <div id="kartBenzerKutusu-${urun.id}" style="display:none; margin-top:8px; flex-direction:column; gap:6px;"></div>
+                        <span id="benzerSatirOk-${urun.id}">▾</span>
+                    </div>
+                    <div id="kartBenzerKutusu-${urun.id}" style="display:none; margin-top:6px; flex-direction:column; gap:5px;"></div>
                 </div>
             </div>
         `;
@@ -856,7 +855,7 @@ async function kartAltBenzerAcKapat(urunId) {
 
     kutu.style.display = "flex";
     if (okEl) okEl.innerText = "▴";
-    kutu.innerHTML = "<div style='font-size:0.76rem; color:#94a3b8; padding:4px 2px;'>⏳ Benzer ürünler aranıyor...</div>";
+    kutu.innerHTML = "<div style='font-size:0.75rem; color:#94a3b8; padding:4px;'>⏳ Aranıyor...</div>";
 
     try {
         const res = await fetch(`${API_URL}/benzer-urunler?ad=${encodeURIComponent(urun.ad)}&min_fiyat=${minVal}&max_fiyat=${maxVal}`);
@@ -865,31 +864,30 @@ async function kartAltBenzerAcKapat(urunId) {
 
         kutu.innerHTML = "";
         if (oneriler.length === 0) {
-            kutu.innerHTML = "<div style='font-size:0.76rem; color:#94a3b8; padding:4px 2px;'>Bu aralıkta benzer ürün bulunamadı.</div>";
+            kutu.innerHTML = "<div style='font-size:0.75rem; color:#94a3b8; padding:4px;'>Benzer ürün bulunamadı.</div>";
             return;
         }
 
         oneriler.forEach(item => {
-            const baslangicIndex = sonBenzerOneriler.length;
+            const idx = sonBenzerOneriler.length;
             sonBenzerOneriler.push(item);
 
             const satir = document.createElement("div");
-            satir.style = "display:flex; justify-content:space-between; align-items:center; gap:8px; padding:7px 9px; border-radius:8px; background:rgba(15,23,42,0.75); border:1px solid rgba(148,163,184,0.16); font-size:0.76rem;";
+            satir.style = "display:flex; justify-content:space-between; align-items:center; gap:8px; padding:6px 8px; border-radius:7px; background:rgba(15,23,42,0.7); border:1px solid rgba(148,163,184,0.14); font-size:0.75rem;";
             satir.innerHTML = `
-                <div style="flex:1; min-width:0;">
-                    <span style="color:#a5b4fc; font-weight:700;">${item.site || "Mağaza"}</span>
-                    <div style="color:#e2e8f0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${item.ad}</div>
+                <div style="flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:#e2e8f0;">
+                    <strong style="color:#a5b4fc;">${item.site || "Site"}:</strong> ${item.ad}
                 </div>
                 <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
-                    <strong style="color:#34d399; white-space:nowrap;">${Number(item.fiyat).toFixed(2)} TL</strong>
+                    <span style="color:#34d399; font-weight:700;">${Number(item.fiyat).toFixed(2)} TL</span>
                     ${item.link ? `<a href="${item.link}" target="_blank" style="color:#67e8f9; text-decoration:none; font-weight:700;">↗</a>` : ""}
-                    <button type="button" onclick="benzerUrunuListeyeEkle(${baslangicIndex})" style="background:#10b981; color:#fff; border:none; padding:4px 7px; border-radius:6px; cursor:pointer; font-size:0.72rem; font-weight:700;">+ Ekle</button>
+                    <button type="button" onclick="benzerUrunuListeyeEkle(${idx})" style="background:#10b981; color:#fff; border:none; padding:3px 6px; border-radius:5px; cursor:pointer; font-size:0.7rem; font-weight:700;">+ Ekle</button>
                 </div>
             `;
             kutu.appendChild(satir);
         });
     } catch (err) {
-        kutu.innerHTML = "<div style='font-size:0.76rem; color:#f87171; padding:4px 2px;'>Benzer ürünler alınamadı.</div>";
+        kutu.innerHTML = "<div style='font-size:0.75rem; color:#f87171; padding:4px;'>Benzer ürünler çekilemedi.</div>";
     }
 }
 
