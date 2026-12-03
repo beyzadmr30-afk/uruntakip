@@ -109,9 +109,19 @@ function urunAnalizMetrikleriniHesapla(urun) {
     const maxHedef = Math.max(0, parseFloat(urun.max_hedef) || 0);
     const etiketFiyati = Math.max(0, parseFloat(urun.etiket_fiyati) || parseFloat(urun.ilk_fiyat) || 0);
 
-    const gecmis = Array.isArray(urun.gecmis) && urun.gecmis.length > 0
-        ? urun.gecmis
-        : [{ tarih: new Date().toLocaleDateString("tr-TR"), fiyat: netMaliyet }];
+    let gecmis = [];
+    if (Array.isArray(urun.gecmis)) {
+        gecmis = urun.gecmis;
+    } else if (typeof urun.gecmis === "string") {
+        try {
+            const parsed = JSON.parse(urun.gecmis);
+            if (Array.isArray(parsed)) gecmis = parsed;
+        } catch {}
+    }
+
+    if (gecmis.length === 0) {
+        gecmis = [{ tarih: new Date().toLocaleDateString("tr-TR"), fiyat: netMaliyet }];
+    }
 
     const gecmisFiyatlar = gecmis.map(g => parseFloat(g.fiyat) || netMaliyet).filter(v => v > 0);
     const ortalamaFiyat = gecmisFiyatlar.length > 0
@@ -391,11 +401,11 @@ async function urunleriYukle() {
         tumUrunler = (data || []).map(urunAnalizMetrikleriniHesapla);
 
         if (ilkYukleme) {
-            seciliUrunIdleri = new Set(tumUrunler.map(u => u.id));
+            seciliUrunIdleri = new Set(tumUrunler.map(u => String(u.id)));
         } else {
-            const gecerliIdler = new Set(tumUrunler.map(u => u.id));
+            const gecerliIdler = new Set(tumUrunler.map(u => String(u.id)));
             seciliUrunIdleri.forEach(id => {
-                if (!gecerliIdler.has(id)) seciliUrunIdleri.delete(id);
+                if (!gecerliIdler.has(String(id))) seciliUrunIdleri.delete(id);
             });
         }
 
@@ -409,10 +419,11 @@ async function urunleriYukle() {
 }
 
 function sepetSecimiDegisti(urunId, isChecked) {
+    const anahtar = String(urunId);
     if (isChecked) {
-        seciliUrunIdleri.add(urunId);
+        seciliUrunIdleri.add(anahtar);
     } else {
-        seciliUrunIdleri.delete(urunId);
+        seciliUrunIdleri.delete(anahtar);
     }
     sepetToplaminiHesapla();
     listeyiRenderEt();
@@ -420,7 +431,7 @@ function sepetSecimiDegisti(urunId, isChecked) {
 
 function sepetToplaminiHesapla() {
     mevcutToplamMaliyet = tumUrunler
-        .filter(u => seciliUrunIdleri.has(u.id))
+        .filter(u => seciliUrunIdleri.has(String(u.id)))
         .reduce((acc, u) => acc + u.net_maliyet, 0);
 
     const toplamEl = document.getElementById("toplamMaliyet");
@@ -440,7 +451,7 @@ function akilliOzetGuncelle() {
         return;
     }
 
-    const seciliUrunler = tumUrunler.filter(u => seciliUrunIdleri.has(u.id));
+    const seciliUrunler = tumUrunler.filter(u => seciliUrunIdleri.has(String(u.id)));
     const toplamTasarruf = seciliUrunler.reduce((acc, u) => {
         const eski = u.etiket_fiyati || u.ilk_fiyat || u.fiyat;
         return acc + (eski > u.fiyat ? (eski - u.fiyat) : 0);
@@ -520,7 +531,7 @@ function listeyiRenderEt() {
     filtrelenmis.forEach(urun => {
         const kart = document.createElement("div");
         kart.className = "card";
-        const sepetteSecili = seciliUrunIdleri.has(urun.id);
+        const sepetteSecili = seciliUrunIdleri.has(String(urun.id));
         if (!sepetteSecili) {
             kart.style.opacity = "0.6";
         }
@@ -542,7 +553,7 @@ function listeyiRenderEt() {
             : "";
 
         const linkButonu = urun.link && urun.link.startsWith("http")
-            ? `<a href="${urun.link}" target="_blank" style="text-decoration:none; background:rgba(34,211,238,0.14); color:#67e8f9; border:1px solid rgba(34,211,238,0.35); padding:8px 11px; border-radius:10px; font-size:0.82rem; font-weight:700; display:inline-flex; align-items:center; gap:4px;">🔗 Ürüne Git</a>`
+            ? `<a href="${urun.link}" target="_blank" rel="noopener noreferrer" style="text-decoration:none; background:rgba(34,211,238,0.14); color:#67e8f9; border:1px solid rgba(34,211,238,0.35); padding:8px 11px; border-radius:10px; font-size:0.82rem; font-weight:700; display:inline-flex; align-items:center; gap:4px;">🔗 Ürüne Git</a>`
             : "";
 
         kart.innerHTML = `
@@ -605,8 +616,8 @@ function listeyiRenderEt() {
             <div>
                 <div class="card-actions" style="flex-wrap:wrap; gap:6px;">
                     ${linkButonu}
-                    <button class="btn-outline" onclick="duzenleAcKapat('${urun.id}')">✏️ Kupon/Not</button>
-                    <button class="btn-outline" onclick="grafikAc('${urun.id}')">📈 Grafik</button>
+                    <button type="button" class="btn-outline" onclick="duzenleAcKapat('${urun.id}')">✏️ Kupon/Not</button>
+                    <button type="button" class="btn-outline" onclick="grafikAc('${urun.id}')">📈 Grafik</button>
                 </div>
 
                 <div style="margin-top:10px; padding-top:8px; border-top:1px solid rgba(148,163,184,0.14);">
@@ -633,7 +644,7 @@ async function hizliGuncelleKaydet(urunId) {
     const yeniNot = document.getElementById(`yeniNot-${urunId}`)?.value.trim() || "";
     if (isNaN(yeniFiyat) || yeniFiyat <= 0 || !supabaseClient || !aktifKullaniciId) return;
 
-    const mevcut = tumUrunler.find(u => u.id === urunId);
+    const mevcut = tumUrunler.find(u => String(u.id) === String(urunId));
     if (!mevcut) return;
 
     const guncelNet = Number((yeniFiyat + (parseFloat(mevcut.kargo) || 0)).toFixed(2));
@@ -667,7 +678,7 @@ async function urunSil(urunId) {
         .eq("user_id", aktifKullaniciId);
 
     if (!error) {
-        seciliUrunIdleri.delete(urunId);
+        seciliUrunIdleri.delete(String(urunId));
         await urunleriYukle();
     }
 }
@@ -782,7 +793,7 @@ if (urunFormEl) {
         });
 
         if (eklenen?.id) {
-            seciliUrunIdleri.add(eklenen.id);
+            seciliUrunIdleri.add(String(eklenen.id));
         }
 
         e.target.reset();
@@ -830,44 +841,62 @@ async function benzerUrunuListeyeEkle(index) {
     });
 
     if (eklenen?.id) {
-        seciliUrunIdleri.add(eklenen.id);
+        seciliUrunIdleri.add(String(eklenen.id));
         await urunleriYukle();
         toastGoster(`<strong>${eklenen.ad}</strong> takip listene eklendi!`);
     }
 }
 
+function magazaAramaUrlOlustur(siteAdi = "", urunAdi = "") {
+    const q = encodeURIComponent(urunAdi.trim());
+    const s = siteAdi.toLowerCase().trim();
+
+    if (s.includes("trendyol")) return `https://www.trendyol.com/sr?q=${q}`;
+    if (s.includes("hepsiburada")) return `https://www.hepsiburada.com/ara?q=${q}`;
+    if (s.includes("n11")) return `https://www.n11.com/arama?q=${q}`;
+    if (s.includes("amazon")) return `https://www.amazon.com.tr/s?k=${q}`;
+    if (s.includes("bkm")) return `https://www.bkmkitap.com/arama?q=${q}`;
+    if (s.includes("kitapyurdu")) return `https://www.kitapyurdu.com/index.php?route=product/search&filter_name=${q}`;
+    if (s.includes("d&r") || s === "dr") return `https://www.dr.com.tr/search?q=${q}`;
+    if (s.includes("gratis")) return `https://www.gratis.com/search?q=${q}`;
+    if (s.includes("watsons")) return `https://www.watsons.com.tr/search?text=${q}`;
+    if (s.includes("sephora")) return `https://www.sephora.com.tr/search?q=${q}`;
+    if (s.includes("teknosa")) return `https://www.teknosa.com/arama/?s=${q}`;
+    if (s.includes("mediamarkt")) return `https://www.mediamarkt.com.tr/tr/search.html?query=${q}`;
+    if (s.includes("vatan")) return `https://www.vatanbilgisayar.com/arama/${q}/`;
+    if (s.includes("boyner")) return `https://www.boyner.com.tr/search?q=${q}`;
+    if (s.includes("lc")) return `https://www.lcw.com/tr-TR/TR/arama?q=${q}`;
+    if (s.includes("defacto")) return `https://www.defacto.com.tr/arama?q=${q}`;
+    if (s.includes("koton")) return `https://www.koton.com/list/?search_text=${q}`;
+    if (s.includes("mavi")) return `https://www.mavi.com/search?text=${q}`;
+    if (s.includes("ikea")) return `https://www.ikea.com.tr/arama?k=${q}`;
+    if (s.includes("cimri")) return `https://www.cimri.com/arama?q=${q}`;
+    if (s.includes("akakce") || s.includes("akakçe")) return `https://www.akakce.com/arama/?q=${q}`;
+
+    return `https://www.cimri.com/arama?q=${encodeURIComponent(`${siteAdi} ${urunAdi}`.trim())}`;
+}
+
 function dogrudanUrunLinkiHazirla(hamLink, urunAdi = "", siteAdi = "") {
-    const sorguMetni = `${siteAdi} ${urunAdi}`.trim();
-    const yedekAramaLinki = `https://www.google.com/search?q=${encodeURIComponent(sorguMetni)}`;
+    if (hamLink && typeof hamLink === "string" && hamLink.trim().startsWith("http")) {
+        const temiz = hamLink.trim();
+        try {
+            const urlObj = new URL(temiz);
+            const host = urlObj.hostname.toLowerCase();
 
-    if (!hamLink || typeof hamLink !== "string") {
-        return yedekAramaLinki;
-    }
-
-    const temiz = hamLink.trim();
-    if (!temiz.startsWith("http")) {
-        return yedekAramaLinki;
-    }
-
-    try {
-        const urlObj = new URL(temiz);
-        const host = urlObj.hostname.toLowerCase();
-
-        if (host.includes("google.") && urlObj.pathname === "/url") {
-            const hedef = urlObj.searchParams.get("q") || urlObj.searchParams.get("url");
-            if (hedef && hedef.startsWith("http")) {
-                return hedef;
+            if (host.includes("google.") && urlObj.pathname === "/url") {
+                const hedef = urlObj.searchParams.get("q") || urlObj.searchParams.get("url");
+                if (hedef && hedef.startsWith("http") && !hedef.includes("google.")) {
+                    return hedef;
+                }
             }
-        }
 
-        if (host.includes("google.") && urlObj.pathname.startsWith("/search")) {
-            return temiz;
-        }
-
-        return temiz;
-    } catch {
-        return yedekAramaLinki;
+            if (!host.includes("google.")) {
+                return temiz;
+            }
+        } catch {}
     }
+
+    return magazaAramaUrlOlustur(siteAdi, urunAdi);
 }
 
 async function kartAltBenzerAcKapat(urunId) {
@@ -881,7 +910,7 @@ async function kartAltBenzerAcKapat(urunId) {
         return;
     }
 
-    const urun = tumUrunler.find(u => u.id === urunId);
+    const urun = tumUrunler.find(u => String(u.id) === String(urunId));
     if (!urun) return;
 
     const minVal = parseFloat(document.getElementById(`min-${urunId}`)?.value) || 0;
@@ -911,12 +940,12 @@ async function kartAltBenzerAcKapat(urunId) {
             const satir = document.createElement("div");
             satir.style = "display:flex; justify-content:space-between; align-items:center; gap:8px; padding:6px 8px; border-radius:7px; background:rgba(15,23,42,0.7); border:1px solid rgba(148,163,184,0.14); font-size:0.75rem;";
             satir.innerHTML = `
-                <div style="flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:#e2e8f0;">
-                    <strong style="color:#a5b4fc;">${item.site || "Site"}:</strong> ${item.ad}
-                </div>
+                <a href="${temizLink}" target="_blank" rel="noopener noreferrer" style="flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:#e2e8f0; text-decoration:none;" title="Ürüne git">
+                    <strong style="color:#a5b4fc;">${item.site || "Mağaza"}:</strong> ${item.ad}
+                </a>
                 <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
                     <span style="color:#34d399; font-weight:700;">${Number(item.fiyat).toFixed(2)} TL</span>
-                    <a href="${temizLink}" target="_blank" rel="noopener noreferrer" style="color:#67e8f9; text-decoration:none; font-weight:700;">↗</a>
+                    <a href="${temizLink}" target="_blank" rel="noopener noreferrer" style="color:#67e8f9; text-decoration:none; font-weight:700;" title="Mağazada aç">↗</a>
                     <button type="button" onclick="benzerUrunuListeyeEkle(${idx})" style="background:#10b981; color:#fff; border:none; padding:3px 6px; border-radius:5px; cursor:pointer; font-size:0.7rem; font-weight:700;">+ Ekle</button>
                 </div>
             `;
@@ -928,27 +957,51 @@ async function kartAltBenzerAcKapat(urunId) {
 }
 
 function grafikAc(urunId) {
-    const urun = tumUrunler.find(u => u.id === urunId);
-    if (!urun) return;
+    const urun = tumUrunler.find(u => String(u.id) === String(urunId));
+    if (!urun) {
+        toastGoster("Ürün verisi bulunamadı.");
+        return;
+    }
 
     const modalEl = document.getElementById("grafikModal");
     const baslikEl = document.getElementById("modalBaslik");
     const canvasEl = document.getElementById("fiyatGrafigi");
     if (!modalEl || !baslikEl || !canvasEl) return;
 
-    modalEl.style.display = "block";
+    if (typeof Chart === "undefined") {
+        toastGoster("Grafik kütüphanesi yüklenemedi, sayfayı yenileyip tekrar dene.");
+        return;
+    }
+
+    modalEl.style.display = "flex";
+    modalEl.style.alignItems = "center";
+    modalEl.style.justifyContent = "center";
     baslikEl.innerText = `${urun.ad} - Fiyat Geçmişi`;
 
+    let noktalar = Array.isArray(urun.gecmis) && urun.gecmis.length > 0
+        ? [...urun.gecmis]
+        : [{ tarih: new Date().toLocaleDateString("tr-TR"), fiyat: urun.net_maliyet }];
+
+    if (noktalar.length === 1) {
+        noktalar = [
+            { tarih: "Başlangıç", fiyat: noktalar[0].fiyat },
+            { tarih: noktalar[0].tarih || "Güncel", fiyat: noktalar[0].fiyat }
+        ];
+    }
+
     const ctx = canvasEl.getContext("2d");
-    if (aktifGrafik) aktifGrafik.destroy();
+    if (aktifGrafik) {
+        aktifGrafik.destroy();
+        aktifGrafik = null;
+    }
 
     aktifGrafik = new Chart(ctx, {
         type: "line",
         data: {
-            labels: (urun.gecmis || []).map(g => g.tarih),
+            labels: noktalar.map(g => g.tarih),
             datasets: [{
                 label: "Net Maliyet (TL)",
-                data: (urun.gecmis || []).map(g => g.fiyat),
+                data: noktalar.map(g => Number(g.fiyat) || urun.net_maliyet),
                 borderColor: "#22d3ee",
                 backgroundColor: "rgba(34, 211, 238, 0.16)",
                 borderWidth: 3,
