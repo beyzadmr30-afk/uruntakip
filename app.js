@@ -603,11 +603,20 @@ function listeyiRenderEt() {
                 </div>
             </div>
 
-            <div class="card-actions" style="flex-wrap:wrap; gap:6px;">
-                ${linkButonu}
-                <button class="btn-outline" onclick="duzenleAcKapat('${urun.id}')">✏️ Kupon/Not</button>
-                <button class="btn-outline" onclick="grafikAc('${urun.id}')">📈 Grafik</button>
-                <button class="btn-outline" onclick="benzerUrunleriGoster('${urun.id}')">🔍 Benzerler</button>
+            <div>
+                <div class="card-actions" style="flex-wrap:wrap; gap:6px;">
+                    ${linkButonu}
+                    <button class="btn-outline" onclick="duzenleAcKapat('${urun.id}')">✏️ Kupon/Not</button>
+                    <button class="btn-outline" onclick="grafikAc('${urun.id}')">📈 Grafik</button>
+                </div>
+
+                <div style="margin-top:10px; padding-top:8px; border-top:1px solid rgba(148,163,184,0.14);">
+                    <button type="button" id="benzerSatirBtn-${urun.id}" onclick="kartAltBenzerAcKapat('${urun.id}')" style="width:100%; display:flex; justify-content:space-between; align-items:center; background:rgba(30,41,59,0.55); border:1px dashed rgba(148,163,184,0.28); color:#cbd5e1; padding:7px 10px; border-radius:9px; cursor:pointer; font-size:0.78rem; font-weight:600;">
+                        <span>🔍 Benzer ürünleri göster</span>
+                        <span id="benzerSatirOk-${urun.id}" style="color:#94a3b8;">▾</span>
+                    </button>
+                    <div id="kartBenzerKutusu-${urun.id}" style="display:none; margin-top:8px; flex-direction:column; gap:6px;"></div>
+                </div>
             </div>
         `;
         liste.appendChild(kart);
@@ -828,57 +837,59 @@ async function benzerUrunuListeyeEkle(index) {
     }
 }
 
-async function benzerUrunleriGoster(urunId) {
+async function kartAltBenzerAcKapat(urunId) {
+    const kutu = document.getElementById(`kartBenzerKutusu-${urunId}`);
+    const okEl = document.getElementById(`benzerSatirOk-${urunId}`);
+    if (!kutu) return;
+
+    if (kutu.style.display === "flex") {
+        kutu.style.display = "none";
+        if (okEl) okEl.innerText = "▾";
+        return;
+    }
+
     const urun = tumUrunler.find(u => u.id === urunId);
     if (!urun) return;
 
     const minVal = parseFloat(document.getElementById(`min-${urunId}`)?.value) || 0;
     const maxVal = parseFloat(document.getElementById(`max-${urunId}`)?.value) || 10000;
 
-    const modalEl = document.getElementById("benzerModal");
-    const baslikEl = document.getElementById("benzerAltBaslik");
-    const listeEl = document.getElementById("benzerUrunListesi");
-    if (!modalEl || !baslikEl || !listeEl) return;
-
-    modalEl.style.display = "block";
-    baslikEl.innerText = `"${urun.ad}" için ${minVal} TL - ${maxVal} TL aralığındaki alternatifler aranıyor...`;
-    listeEl.innerHTML = "<p>⏳ Piyasa taranıyor...</p>";
+    kutu.style.display = "flex";
+    if (okEl) okEl.innerText = "▴";
+    kutu.innerHTML = "<div style='font-size:0.76rem; color:#94a3b8; padding:4px 2px;'>⏳ Benzer ürünler aranıyor...</div>";
 
     try {
         const res = await fetch(`${API_URL}/benzer-urunler?ad=${encodeURIComponent(urun.ad)}&min_fiyat=${minVal}&max_fiyat=${maxVal}`);
         const data = await res.json();
+        const oneriler = Array.isArray(data.oneriler) ? data.oneriler : [];
 
-        baslikEl.innerText = `${minVal} TL - ${maxVal} TL aralığında bulunan benzer ürünler:`;
-        listeEl.innerHTML = "";
-        sonBenzerOneriler = Array.isArray(data.oneriler) ? data.oneriler : [];
-
-        if (sonBenzerOneriler.length === 0) {
-            listeEl.innerHTML = "<p>Bu fiyat aralığında benzer ürün bulunamadı. Aralığı biraz genişletip tekrar deneyin.</p>";
+        kutu.innerHTML = "";
+        if (oneriler.length === 0) {
+            kutu.innerHTML = "<div style='font-size:0.76rem; color:#94a3b8; padding:4px 2px;'>Bu aralıkta benzer ürün bulunamadı.</div>";
             return;
         }
 
-        sonBenzerOneriler.forEach((item, idx) => {
+        oneriler.forEach(item => {
+            const baslangicIndex = sonBenzerOneriler.length;
+            sonBenzerOneriler.push(item);
+
             const satir = document.createElement("div");
-            satir.style = "display:flex; justify-content:space-between; align-items:center; gap:12px; padding:12px; border:1px solid rgba(148,163,184,0.2); border-radius:12px; background:rgba(30,41,59,0.5);";
+            satir.style = "display:flex; justify-content:space-between; align-items:center; gap:8px; padding:7px 9px; border-radius:8px; background:rgba(15,23,42,0.75); border:1px solid rgba(148,163,184,0.16); font-size:0.76rem;";
             satir.innerHTML = `
                 <div style="flex:1; min-width:0;">
-                    <span class="site-tag">${item.site}</span>
-                    <strong style="display:block; margin-top:4px; font-size:0.95rem; color:#f8fafc;">${item.ad}</strong>
+                    <span style="color:#a5b4fc; font-weight:700;">${item.site || "Mağaza"}</span>
+                    <div style="color:#e2e8f0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${item.ad}</div>
                 </div>
-                <div style="display:flex; align-items:center; gap:10px; flex-shrink:0;">
-                    <div style="text-align:right;">
-                        <strong style="color:#34d399; font-size:1.05rem; display:block;">${Number(item.fiyat).toFixed(2)} TL</strong>
-                        <a href="${item.link}" target="_blank" style="font-size:0.8rem; color:#67e8f9; text-decoration:none; font-weight:600;">Ürüne Git ↗</a>
-                    </div>
-                    <button onclick="benzerUrunuListeyeEkle(${idx})" style="background:#10b981; color:white; border:none; padding:8px 11px; border-radius:9px; cursor:pointer; font-size:0.8rem; font-weight:700; white-space:nowrap;">
-                        + Ekle
-                    </button>
+                <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+                    <strong style="color:#34d399; white-space:nowrap;">${Number(item.fiyat).toFixed(2)} TL</strong>
+                    ${item.link ? `<a href="${item.link}" target="_blank" style="color:#67e8f9; text-decoration:none; font-weight:700;">↗</a>` : ""}
+                    <button type="button" onclick="benzerUrunuListeyeEkle(${baslangicIndex})" style="background:#10b981; color:#fff; border:none; padding:4px 7px; border-radius:6px; cursor:pointer; font-size:0.72rem; font-weight:700;">+ Ekle</button>
                 </div>
             `;
-            listeEl.appendChild(satir);
+            kutu.appendChild(satir);
         });
     } catch (err) {
-        listeEl.innerHTML = "<p>Benzer ürünler çekilirken bir hata oluştu.</p>";
+        kutu.innerHTML = "<div style='font-size:0.76rem; color:#f87171; padding:4px 2px;'>Benzer ürünler alınamadı.</div>";
     }
 }
 
