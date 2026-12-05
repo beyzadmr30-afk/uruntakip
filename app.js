@@ -1,6 +1,6 @@
 const API_URL = window.location.hostname === "127.0.0.1" || window.location.hostname === "localhost"
     ? "http://127.0.0.1:8080"
-    : "";
+    : "https://uruntakip-bdv7.onrender.com";
 
 const SUPABASE_URL = "https://pirwfmvyxestdppisgwn.supabase.co";
 const SUPABASE_ANON_KEY = "sb_publishable_2iXzNMLK_dYC2BEhG0O_UQ_9k-0KazS";
